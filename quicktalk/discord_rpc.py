@@ -340,7 +340,7 @@ class DiscordVoiceWatcher(threading.Thread):
         self.on_status = on_status or (lambda *a: None)
         self.paths = paths
         self._oauth_post = oauth_post
-        self._stop = threading.Event()
+        self._halt = threading.Event()  # not "_stop": threading.Thread uses that name itself (breaks on Python 3.12)
         self._t = None
         self.self_id: str | None = None
         self.channel_id: str | None = None
@@ -366,7 +366,7 @@ class DiscordVoiceWatcher(threading.Thread):
                 if op == OP_CLOSE:
                     raise ConnectionError(f"Discord closed the connection: {data.get('message', data)}")
                 return data
-            if time.monotonic() >= deadline or self._stop.is_set():
+            if time.monotonic() >= deadline or self._halt.is_set():
                 return None
             time.sleep(0.01)
 
@@ -501,13 +501,13 @@ class DiscordVoiceWatcher(threading.Thread):
     # -- main loop
     def run(self) -> None:
         backoff = 2
-        while not self._stop.is_set():
+        while not self._halt.is_set():
             try:
                 self._pending_channel = False
                 self._connect()
                 backoff = 2
                 self._said_offline = False
-                while not self._stop.is_set():
+                while not self._halt.is_set():
                     msg = self._recv(0.5)
                     if msg is not None:
                         self._dispatch(msg)
@@ -517,7 +517,7 @@ class DiscordVoiceWatcher(threading.Thread):
             except AuthError as exc:
                 # needs the user: say what to fix and stop. No retry = no repeated popups.
                 self.connected.clear()
-                if self._stop.is_set():  # we were stopped on purpose (settings changed): no message
+                if self._halt.is_set():  # we were stopped on purpose (settings changed): no message
                     break
                 self.auth_problem = explain(str(exc), self.redirect_uri)
                 log.warning("discord login: %s", exc)
@@ -525,7 +525,7 @@ class DiscordVoiceWatcher(threading.Thread):
                 break
             except Exception as exc:
                 self.connected.clear()
-                if self._stop.is_set():
+                if self._halt.is_set():
                     break
                 if not self._said_offline:  # say it once, keep quietly reconnecting
                     self.on_status(f"Discord names: waiting for the Discord app ({exc})")
@@ -538,8 +538,8 @@ class DiscordVoiceWatcher(threading.Thread):
                     except Exception:
                         pass
                     self._t = None
-            self._stop.wait(backoff)
+            self._halt.wait(backoff)
             backoff = min(backoff * 2, 30)
 
     def stop(self) -> None:
-        self._stop.set()
+        self._halt.set()
