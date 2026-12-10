@@ -1,0 +1,11 @@
+faster-whisper>=1.1
+sentencepiece>=0.2
+numpy>=1.24
+psutil>=5.9
+webrtcvad-wheels>=2.0.11
+pystray>=0.19.5
+Pillow>=10.0
+sv-ttk>=2.6
+proc-tap>=1.1; sys_platform == "win32"
+PyAudioWPatch>=0.2.12; sys_platform == "win32"
+# The experimental voice replies need more packages (about 80 MB): install-voice.bat adds them.

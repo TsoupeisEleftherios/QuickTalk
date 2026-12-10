@@ -1,0 +1,71 @@
+# Builds Dolmetscher.exe on GitHub's Windows machines.
+# Every push: runs the tests and keeps the zip as a build artifact (Actions tab).
+# A tag like v0.5.0: also attaches the zip to a GitHub Release.
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: |
+          python -m pip install "pip>=24,<26.2"
+          python -m pip install -r requirements.txt -r requirements-dev.txt
+      - name: Tag matches the version in the code
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          $v = python -c "import dolmetscher;print(dolmetscher.__version__)"
+          if ("v$v" -ne "${{ github.ref_name }}") { throw "tag ${{ github.ref_name }} but dolmetscher/__init__.py says $v" }
+      - name: Test
+        run: python -m pytest -q tests
+      - name: Build
+        run: python -m PyInstaller --noconfirm --clean packaging/dolmetscher.spec
+      - name: Smoke test the exe
+        shell: pwsh
+        run: |
+          # imports everything the app needs from inside the exe, writes no files
+          $p = Start-Process dist/Dolmetscher/Dolmetscher.exe -ArgumentList "selftest" -PassThru -Wait
+          if ($p.ExitCode -ne 0) { throw "Dolmetscher.exe selftest failed ($($p.ExitCode))" }
+          # the release must contain no settings, logs or models of the build machine
+          foreach ($x in "config.toml", "logs", "models", "profiles", "gpu") {
+            if (Test-Path "dist/Dolmetscher/$x") { throw "unexpected $x in the build folder" }
+          }
+      - name: Zip
+        shell: pwsh
+        run: |
+          $v = python -c "import dolmetscher;print(dolmetscher.__version__)"
+          Compress-Archive -Path dist/Dolmetscher -DestinationPath "dist/Dolmetscher-$v-windows.zip"
+          (Get-FileHash "dist/Dolmetscher-$v-windows.zip" -Algorithm SHA256).Hash | Out-File "dist/Dolmetscher-$v-windows.zip.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Dolmetscher-windows
+          path: dist/Dolmetscher-*-windows.zip*
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: windows
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # only this job may create the release
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Dolmetscher-windows
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: Dolmetscher-*-windows.zip*

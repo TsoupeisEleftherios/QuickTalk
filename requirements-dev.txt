@@ -1,0 +1,3 @@
+# for building the exe and running the tests
+pyinstaller>=6.10
+pytest>=8

@@ -1,0 +1,226 @@
+"""Text translation backends.
+
+local  : Argos Translate's open models run straight on CTranslate2 (offline,
+         no PyTorch). Pairs without a direct model pivot through English.
+deepl  : DeepL API (better quality, sends text to DeepL)
+ollama : any local LLM served by Ollama (great quality, uses your GPU)
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+import shutil
+import tempfile
+import threading
+import urllib.request
+import zipfile
+from pathlib import Path
+
+log = logging.getLogger(__name__)
+
+ARGOS_INDEX = "https://raw.githubusercontent.com/argosopentech/argospm-index/main/index.json"
+
+LANG_NAMES = {
+    "en": "English", "de": "German", "el": "Greek", "fr": "French", "es": "Spanish",
+    "it": "Italian", "pt": "Portuguese", "nl": "Dutch", "pl": "Polish", "ru": "Russian",
+    "tr": "Turkish", "uk": "Ukrainian", "ar": "Arabic", "ja": "Japanese", "ko": "Korean",
+    "zh": "Chinese", "sv": "Swedish", "cs": "Czech", "ro": "Romanian", "hu": "Hungarian",
+}
+
+
+def lang_name(code: str) -> str:
+    return LANG_NAMES.get(code, code)
+
+
+class Translator:
+    def translate(self, text: str, src: str, tgt: str) -> str:
+        raise NotImplementedError
+
+
+# --------------------------------------------------------------------- local
+
+def _split_sentences(text: str) -> list[str]:
+    parts = re.split(r"(?<=[.!?])\s+", text.strip())
+    return [p for p in parts if p]
+
+
+class _Pair:
+    def __init__(self, path: Path, device: str):
+        import ctranslate2
+        import sentencepiece as spm
+
+        meta = json.loads((path / "metadata.json").read_text(encoding="utf-8"))
+        self.target_prefix = meta.get("target_prefix", "")
+        sp_path = path / "sentencepiece.model"
+        if not sp_path.exists():
+            raise RuntimeError(f"{path.name}: model uses BPE, which this lightweight runner does not support")
+        self.sp = spm.SentencePieceProcessor(model_file=str(sp_path))
+        self.model = ctranslate2.Translator(str(path / "model"), device=device, compute_type="int8", intra_threads=2)
+
+    def translate(self, text: str) -> str:
+        sentences = _split_sentences(text)
+        if not sentences:
+            return ""
+        tokens = [self.sp.encode(s, out_type=str) for s in sentences]
+        prefix = [[self.target_prefix]] * len(tokens) if self.target_prefix else None
+        results = self.model.translate_batch(tokens, target_prefix=prefix, beam_size=4, replace_unknowns=True, length_penalty=0.2)
+        out = []
+        for res in results:
+            value = self.sp.decode_pieces(res.hypotheses[0]).replace("▁", " ")
+            if self.target_prefix and value.startswith(self.target_prefix):
+                value = value[len(self.target_prefix):]
+            out.append(value.strip())
+        return " ".join(out)
+
+
+class LocalTranslator(Translator):
+    def __init__(self, models_dir: str | Path, device: str = "cpu"):
+        self.root = Path(models_dir) / "mt"
+        self.device = device
+        self._pairs: dict[tuple[str, str], _Pair] = {}
+        self._lock = threading.Lock()
+
+    def _dir(self, src: str, tgt: str) -> Path:
+        return self.root / f"{src}_{tgt}"
+
+    def has_pair(self, src: str, tgt: str) -> bool:
+        return (self._dir(src, tgt) / "model").exists()
+
+    def route(self, src: str, tgt: str) -> list[tuple[str, str]]:
+        """Which installed models to chain. Raises if nothing fits."""
+        if self.has_pair(src, tgt):
+            return [(src, tgt)]
+        if src != "en" and tgt != "en" and self.has_pair(src, "en") and self.has_pair("en", tgt):
+            return [(src, "en"), ("en", tgt)]
+        raise RuntimeError(f"No offline model for {src}->{tgt}. Run: python -m dolmetscher setup")
+
+    def _get(self, src: str, tgt: str) -> _Pair:
+        key = (src, tgt)
+        if key not in self._pairs:
+            self._pairs[key] = _Pair(self._dir(src, tgt), self.device)
+        return self._pairs[key]
+
+    def translate(self, text: str, src: str, tgt: str) -> str:
+        if not text or src == tgt:
+            return text
+        with self._lock:
+            for a, b in self.route(src, tgt):
+                text = self._get(a, b).translate(text)
+        return text
+
+    # -- download (only during setup)
+    def install(self, src: str, tgt: str) -> None:
+        index = json.loads(_http_get(ARGOS_INDEX))
+        available = {(p["from_code"], p["to_code"]): p for p in index if p.get("type", "translate") == "translate"}
+        if (src, tgt) in available:
+            needed = [(src, tgt)]
+        elif (src, "en") in available and ("en", tgt) in available:
+            needed = [(src, "en"), ("en", tgt)]
+        else:
+            raise RuntimeError(f"Argos has no model path for {src}->{tgt}")
+        for a, b in needed:
+            if self.has_pair(a, b):
+                print(f"  translation model {a}->{b} already installed")
+                continue
+            self._download(available[(a, b)], self._dir(a, b))
+
+    @staticmethod
+    def _download(pkg: dict, dest: Path) -> None:
+        url = pkg["links"][0]
+        print(f"  downloading translation model {pkg['from_code']}->{pkg['to_code']} ...")
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = Path(tmp) / "pkg.zip"
+            with urllib.request.urlopen(url, timeout=120) as resp, open(archive, "wb") as fh:
+                shutil.copyfileobj(resp, fh)
+            with zipfile.ZipFile(archive) as zf:
+                root = Path(tmp) / "x"
+                base = root.resolve()
+                for member in zf.namelist():  # refuse path traversal ("../") or absolute paths
+                    target = (root / member).resolve()
+                    if target != base and not target.is_relative_to(base):
+                        raise RuntimeError("unsafe path in model archive")
+                zf.extractall(root)
+            inner = next((p for p in root.rglob("metadata.json")), None)
+            if inner is None:
+                raise RuntimeError("model archive has no metadata.json")
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            if dest.exists():
+                shutil.rmtree(dest)
+            shutil.copytree(inner.parent, dest)
+
+
+# --------------------------------------------------------------------- remote
+
+def _http_get(url: str) -> bytes:
+    with urllib.request.urlopen(url, timeout=60) as resp:
+        return resp.read()
+
+
+def _http_post_json(url: str, payload: dict, headers: dict | None = None, timeout: float = 30) -> dict:
+    req = urllib.request.Request(url, data=json.dumps(payload).encode(), method="POST")
+    req.add_header("Content-Type", "application/json")
+    for k, v in (headers or {}).items():
+        req.add_header(k, v)
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read())
+
+
+class DeepLTranslator(Translator):
+    TARGET_FIX = {"en": "EN-US", "pt": "PT-PT", "zh": "ZH-HANS"}
+
+    def __init__(self, api_key: str):
+        if not api_key:
+            raise ValueError("deepl.api_key is empty")
+        self.key = api_key
+        host = "api-free.deepl.com" if api_key.endswith(":fx") else "api.deepl.com"
+        self.url = f"https://{host}/v2/translate"
+
+    def translate(self, text: str, src: str, tgt: str) -> str:
+        if not text:
+            return text
+        data = _http_post_json(
+            self.url,
+            {"text": [text], "source_lang": src.upper(), "target_lang": self.TARGET_FIX.get(tgt, tgt.upper())},
+            {"Authorization": f"DeepL-Auth-Key {self.key}"},
+        )
+        return data["translations"][0]["text"]
+
+
+class OllamaTranslator(Translator):
+    def __init__(self, url: str, model: str):
+        self.url = url.rstrip("/") + "/api/chat"
+        self.model = model
+
+    def translate(self, text: str, src: str, tgt: str) -> str:
+        if not text:
+            return text
+        system = (
+            f"You translate casual voice chat between gamers from {lang_name(src)} to {lang_name(tgt)}. "
+            "Keep slang, tone and swearing natural. Output only the translation, no notes, no quotes."
+        )
+        data = _http_post_json(
+            self.url,
+            {
+                "model": self.model,
+                "stream": False,
+                "keep_alive": "30m",
+                "options": {"temperature": 0},
+                "messages": [{"role": "system", "content": system}, {"role": "user", "content": text}],
+            },
+            timeout=60,
+        )
+        return data["message"]["content"].strip().strip('"')
+
+
+def make_translator(engine: str, cfg) -> Translator | None:
+    if engine == "whisper":
+        return None
+    if engine == "local":
+        return LocalTranslator(cfg.paths.models)
+    if engine == "deepl":
+        return DeepLTranslator(cfg.deepl.api_key)
+    if engine == "ollama":
+        return OllamaTranslator(cfg.ollama.url, cfg.ollama.model)
+    raise ValueError(f"unknown translation engine {engine!r}")

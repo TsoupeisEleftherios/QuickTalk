@@ -1,0 +1,75 @@
+# Dolmetscher settings. Easiest: tray icon > Settings. This file is for people who like editing by hand.
+# Language codes: de, en, el, fr, es, it, pt, nl, pl, ru, tr, uk, ar, ja, ko, zh ... (any Whisper code)
+
+[languages]
+friends = ["de"]               # what your friends speak. Several = detect between them. ["auto"] = anything
+translate_to = "en"            # what you want to read
+engine = "auto"                # auto, whisper (into English only), local (offline), deepl, ollama
+show_original = false          # also show their words in their language (second pass, a bit slower)
+vocabulary = ""                # names and game words, e.g. "Jonas, Valorant, Spike, Haven"
+
+[accuracy]
+preset = "auto"                # auto, fast, balanced, accurate, max
+live_preview = "off"           # grey text while they still talk: off = only finished sentences (fastest, least GPU), on
+cpu_threads = 4                # lower it if your game stutters
+
+[audio]
+source = "discord"             # discord = only Discord's sound, system = everything you hear
+
+[discord]                      # set up with: tray icon > Settings > Discord names
+names = true                   # show who is talking
+client_id = ""                 # the Client Secret is NOT kept here, it's stored encrypted
+remember_login = true
+
+[friends]                      # per-friend language, faster and more accurate
+# "Jonas" = "de"
+
+[aliases]                      # shorter names on screen
+# "xX_Jonas_Xx" = "Jonas"
+
+[overlay]                      # only the subtitles are ever on screen
+text_size = 24                 # subtitle text  (live: Ctrl+Alt+PageUp / PageDown)
+name_size = 22                 # speaker names  (live: Ctrl+Alt+Home / End)
+original_size = 15             # their own words, when show_original is on
+position = "bottom"            # bottom, top, bottom-left, bottom-right, top-left, top-right
+max_lines = 3
+seconds_visible = 0            # 0 = automatic (reading speed)
+outline = 2                    # black outline around letters, 0 to 4
+background = false             # true = dark box behind the text
+show_names = true
+show_status = true             # short notices like "ready" or errors, they vanish by themselves
+color_text = true              # whole subtitle in the friend's color (false = only the name)
+follow_game_monitor = true
+
+[hotkeys]
+toggle = "ctrl+alt+h"          # show / hide
+pause = "ctrl+alt+p"           # pause translating (frees the GPU), again to resume
+text_bigger = "ctrl+alt+page up"
+text_smaller = "ctrl+alt+page down"
+names_bigger = "ctrl+alt+home"
+names_smaller = "ctrl+alt+end"
+replay = "ctrl+alt+r"          # show the last 3 lines again
+mute_last = "ctrl+alt+m"       # stop translating whoever spoke last
+unmute_all = "ctrl+alt+u"      # undo those mutes
+quit = "ctrl+alt+q"
+
+[gaming]
+auto_game_mode = true          # lighter speech model while a game is in front, accurate one on the desktop
+game_quality = "balanced"      # quality while gaming: balanced = Light, fast, accurate, max
+game_processes = []            # windowed games, e.g. ["League of Legends.exe"] (fullscreen ones are found anyway)
+park_when_idle = true          # free GPU memory when nobody talks / not in a voice channel / paused
+idle_minutes = 3
+
+[fixes]                        # words it keeps getting wrong:  "wrong" = "right"
+# "change water" = "switch sides"
+
+[web]
+enabled = false                # subtitles in a browser, for a second screen or your phone
+lan = false
+port = 8765
+
+[app]
+low_priority = true            # Windows gives your game the CPU first
+remember_friends = true        # remembers friends' colors and settings in profiles/friends.json (this folder)
+check_updates = true           # once a day: is there a newer version on GitHub? (asks, never installs by itself)
+config_version = 5             # used by updates, leave as is

@@ -1,0 +1,21 @@
+# your own data, never commit it
+config.toml
+config.toml.bak
+*.bak
+profiles/
+models/
+gpu/
+logs/
+voices/
+old-version/
+_update/
+# Python and build output
+.venv/
+.venv-build/
+__pycache__/
+*.pyc
+.pytest_cache/
+build/
+dist/
+*.spec.bak
+packaging/dolmetscher.ico
