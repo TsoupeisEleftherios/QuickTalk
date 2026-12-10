@@ -1892,3 +1892,33 @@ def test_login_saved_under_the_old_name_is_kept(tmp_path, monkeypatch):
     (tmp_path / "Dolmetscher" / "discord_token.bin").write_bytes(b"x")
     assert data_dir() == tmp_path / "QuickTalk"
     assert (tmp_path / "QuickTalk" / "discord_token.bin").read_bytes() == b"x"
+
+
+def test_connect_while_still_loading_waits_instead_of_crashing():
+    """Seen live: Connect clicked while the model was loading -> 'Engine' has no attribute 'seg_names'."""
+    import quicktalk.app as appmod
+
+    ui = queue.Queue()
+    eng = appmod.Engine(cfg_with(discord={"client_id": "123456789012345678"}), ui)
+    eng.starting = True                       # what start() sets while the model loads
+    import quicktalk.discord_rpc as rpc
+
+    rpc.set_client_secret("s")
+    eng.retry_discord()                       # model still loading: no watcher yet
+    assert eng.watcher is None
+    texts = [ui.get_nowait().get("text", "") for _ in range(ui.qsize())]
+    assert any("as soon as the speech model is loaded" in t for t in texts)
+    eng._on_speaking("2", True, time.monotonic())   # a stray event: ignored, no error
+
+
+def test_a_bug_in_an_event_handler_does_not_drop_discord():
+    from quicktalk.discord_rpc import _safe
+
+    calls = []
+
+    def broken(*a):
+        calls.append(a)
+        raise AttributeError("oops")
+
+    _safe(broken, "speaking")("2", True, 1.0)   # logged, not raised
+    assert calls == [("2", True, 1.0)]

@@ -41,6 +41,7 @@ class Engine:
         self._suppress_until = 0.0
         self.running = False
         self.stt = None
+        self.starting = False  # True while models load (Connect then waits for the end of it)
         # gaming: lighter model while a game is in front, GPU memory freed when idle
         from .gaming import GameMode
 
@@ -82,8 +83,15 @@ class Engine:
             raise
 
     def _start(self) -> None:
-        cfg = self.cfg
         self._stop.clear()
+        self.starting = True
+        try:
+            self._start_inner()
+        finally:
+            self.starting = False
+
+    def _start_inner(self) -> None:
+        cfg = self.cfg
         from .stt import Transcriber, has_cuda
         from .translate import make_translator
 
@@ -138,7 +146,8 @@ class Engine:
         elif d.names and d.client_id and has_client_secret(cfg) and self.discord_paused:
             self._on_discord_status("Discord names: logged out. Tray icon > Settings > Discord names > Connect.")
         elif d.names and d.client_id and has_client_secret(cfg):
-            self._start_watcher()
+            if not (self.watcher and self.watcher.is_alive()):  # Connect may have been clicked while loading
+                self._start_watcher()
         elif d.names:
             self._on_discord_status("Discord names: not set up yet. Tray icon > Settings > Discord names")
 
@@ -231,6 +240,11 @@ class Engine:
             return
         if self.watcher:
             self.watcher.stop()
+            self.watcher = None
+        if self.starting:
+            # still loading the speech model: _start connects as soon as it's ready
+            self._on_discord_status("Discord names: connecting as soon as the speech model is loaded...")
+            return
         self._start_watcher()
 
     @property
@@ -255,7 +269,10 @@ class Engine:
 
     # ------------------------------------------------------------ Discord callbacks
     def _on_speaking(self, uid, started, t) -> None:
-        self.seg_names.on_speaking(uid, started, t)
+        seg = getattr(self, "seg_names", None)
+        if seg is None:  # not ready yet (still starting): nothing to cut
+            return
+        seg.on_speaking(uid, started, t)
         self.emit({"type": "speaking", "id": uid, "name": self.members.get(uid, ""), "on": started})
 
     def _on_members(self, members: dict) -> None:

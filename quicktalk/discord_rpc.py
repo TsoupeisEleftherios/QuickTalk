@@ -320,6 +320,18 @@ def display_name(voice_state: dict) -> str:
     return voice_state.get("nick") or user.get("global_name") or user.get("username") or str(user.get("id", "?"))
 
 
+def _safe(fn, what: str):
+    if fn is None:
+        return lambda *a: None
+
+    def call(*args):
+        try:
+            return fn(*args)
+        except Exception:
+            log.exception("handling Discord %s event failed", what)
+    return call
+
+
 class DiscordVoiceWatcher(threading.Thread):
     """Background thread. Calls:
       on_speaking(user_id, started: bool, t_monotonic)
@@ -335,9 +347,11 @@ class DiscordVoiceWatcher(threading.Thread):
         self.client_secret = client_secret.strip()
         self.redirect_uri = redirect_uri
         self.tokens = token_store or TokenStore()
-        self.on_speaking = on_speaking or (lambda *a: None)
-        self.on_members = on_members or (lambda *a: None)
-        self.on_status = on_status or (lambda *a: None)
+        # a mistake in what the app does with an event must never look like "Discord is gone"
+        # (that would drop the connection and reconnect over and over): log it and carry on
+        self.on_speaking = _safe(on_speaking, "speaking")
+        self.on_members = _safe(on_members, "members")
+        self.on_status = _safe(on_status, "status")
         self.paths = paths
         self._oauth_post = oauth_post
         self._halt = threading.Event()  # not "_stop": threading.Thread uses that name itself (breaks on Python 3.12)
