@@ -106,7 +106,7 @@ Run from source without building:
 ```
 py -3.12 -m venv .venv
 .venv\Scripts\pip install -r requirements.txt
-.venv\Scripts\pythonw -m QuickTalk
+.venv\Scripts\pythonw -m quicktalk
 ```
 
 Tests: `.venv\Scripts\pip install -r requirements-dev.txt` then `.venv\Scripts\python -m pytest tests`.
@@ -122,16 +122,16 @@ your word fixes, friend colors and names ──► the line on screen
 
 | File | What |
 |---|---|
-| `QuickTalk/runner.py` | the app: tray, subtitles, hotkeys, settings, updates |
-| `QuickTalk/app.py` | the engine: audio, Discord, game mode, GPU memory |
-| `QuickTalk/segmenter.py` | who said what, cuts at pauses |
-| `QuickTalk/pipeline.py` | speech to subtitle, growing lines, word fixes |
-| `QuickTalk/stt.py` | faster-whisper, parking and switching models |
-| `QuickTalk/discord_rpc.py` | Discord local API, read-only, encrypted login |
-| `QuickTalk/overlay.py` | the click-through subtitle window |
-| `QuickTalk/gui.py` | settings and recent subtitles windows |
-| `QuickTalk/gaming.py` | is a game in front? |
-| `QuickTalk/updater.py`, `gpu_install.py`, `uninstall.py` | updates, GPU support, uninstall |
+| `quicktalk/runner.py` | the app: tray, subtitles, hotkeys, settings, updates |
+| `quicktalk/app.py` | the engine: audio, Discord, game mode, GPU memory |
+| `quicktalk/segmenter.py` | who said what, cuts at pauses |
+| `quicktalk/pipeline.py` | speech to subtitle, growing lines, word fixes |
+| `quicktalk/stt.py` | faster-whisper, parking and switching models |
+| `quicktalk/discord_rpc.py` | Discord local API, read-only, encrypted login |
+| `quicktalk/overlay.py` | the click-through subtitle window |
+| `quicktalk/gui.py` | settings and recent subtitles windows |
+| `quicktalk/gaming.py` | is a game in front? |
+| `quicktalk/updater.py`, `gpu_install.py`, `uninstall.py` | updates, GPU support, uninstall |
 | `packaging/` | the PyInstaller recipe for QuickTalk.exe |
 
 Experimental voice replies (press a key, speak, your words are translated and spoken into Discord) are only in the source version: `pip install -r requirements-voice.txt`, then `[speak] enabled = true` in config.toml.

@@ -26,6 +26,10 @@ class FakeDiscord:
         self.authorize_args = []
         self.commands = []
         self.connections = 0
+        if not hasattr(socket, "AF_UNIX"):  # Windows' Python: the real client uses named pipes there
+            import pytest
+
+            pytest.skip("fake Discord needs unix sockets (these tests run on Linux)")
         self.srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.srv.bind(path)
         self.srv.listen(1)

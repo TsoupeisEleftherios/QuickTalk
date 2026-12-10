@@ -17,7 +17,7 @@ from urllib.parse import parse_qs, urlparse
 
 PAGE = """<!doctype html><html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Dolmetscher</title>
+<title>QuickTalk</title>
 <style>
 body{margin:0;background:#0d0f12;color:#fff;font:600 clamp(18px,4.2vw,30px)/1.35 system-ui,Segoe UI,sans-serif}
 #log{display:flex;flex-direction:column;justify-content:flex-end;min-height:100vh;padding:16px;box-sizing:border-box}

@@ -18,7 +18,7 @@ class PiperTTS:
         except ImportError:  # piper-tts older than the rename
             from piper import PiperVoice
         if not Path(voice_path).exists():
-            raise FileNotFoundError(f"Piper voice not found: {voice_path}. Run: python -m dolmetscher setup")
+            raise FileNotFoundError(f"Piper voice not found: {voice_path}. Run: python -m quicktalk setup")
         self.voice = PiperVoice.load(voice_path)
 
     def synth(self, text: str) -> tuple[np.ndarray, int]:

@@ -2,13 +2,13 @@
 
 1. Asks api.github.com for the newest release of REPO (nothing about you is sent,
    it's an ordinary web request). Turn it off with [app] check_updates = false.
-2. Downloads its Dolmetscher-<version>-windows.zip, only from that repo's own release
+2. Downloads its QuickTalk-<version>-windows.zip, only from that repo's own release
    downloads, and checks it against the SHA-256 file the build published next to it.
-3. Unpacks it into _update\\, and after Dolmetscher closes a small helper swaps the
-   program files (Dolmetscher.exe and _internal\\). Your settings, friends, models, GPU
+3. Unpacks it into _update\\, and after QuickTalk closes a small helper swaps the
+   program files (QuickTalk.exe and _internal\\). Your settings, friends, models, GPU
    files and logs are never touched. The previous program goes to old-version\\, and if
    anything fails during the swap it is put back.
-Only for Dolmetscher.exe. From source: git pull.
+Only for QuickTalk.exe. From source: git pull.
 """
 
 from __future__ import annotations
@@ -34,7 +34,7 @@ API = f"https://api.github.com/repos/{REPO}/releases/latest"
 DOWNLOADS = f"https://github.com/{REPO}/releases/download/"
 MAX_ZIP = 1_500_000_000                 # bigger than this is not ours
 KEEP = {"config.toml", "profiles", "models", "gpu", "logs", "old-version", "_update"}  # never replaced
-HEADERS = {"User-Agent": f"Dolmetscher/{__version__}", "Accept": "application/vnd.github+json"}
+HEADERS = {"User-Agent": f"QuickTalk/{__version__}", "Accept": "application/vnd.github+json"}
 
 
 class UpdateError(Exception):
@@ -63,7 +63,7 @@ def check(current: str = __version__, opener=urllib.request.urlopen) -> dict | N
     if parse_version(version) <= parse_version(current):
         return None
     assets = {a.get("name", ""): a for a in data.get("assets") or []}
-    zip_name = next((n for n in assets if re.fullmatch(r"Dolmetscher-[\w.]+-windows\.zip", n)), None)
+    zip_name = next((n for n in assets if re.fullmatch(r"QuickTalk-[\w.]+-windows\.zip", n)), None)
     info = {"version": version, "notes": str(data.get("body") or "")[:2000],
             "page": str(data.get("html_url") or f"https://github.com/{REPO}/releases")}
     if zip_name:
@@ -85,7 +85,7 @@ def _sha_from(text_bytes: bytes) -> str:
 
 
 def download(info: dict, progress=None, cancel=None, opener=urllib.request.urlopen, folder: Path | None = None) -> Path:
-    """Download, verify and unpack. Returns the folder that holds the new Dolmetscher.exe."""
+    """Download, verify and unpack. Returns the folder that holds the new QuickTalk.exe."""
     url, sha_url = info.get("zip_url", ""), info.get("sha_url", "")
     for u in (url, sha_url):
         if not u.startswith(DOWNLOADS):  # only this repo's own release files
@@ -124,15 +124,15 @@ def download(info: dict, progress=None, cancel=None, opener=urllib.request.urlop
                 raise UpdateError("the zip contains unsafe paths, nothing was changed")
         z.extractall(unpacked)
     part.unlink()
-    exes = list(unpacked.rglob("Dolmetscher.exe"))
+    exes = list(unpacked.rglob("QuickTalk.exe"))
     if len(exes) != 1 or not (exes[0].parent / "_internal").is_dir():
         shutil.rmtree(folder, ignore_errors=True)
-        raise UpdateError("the download doesn't contain Dolmetscher.exe, nothing was changed")
+        raise UpdateError("the download doesn't contain QuickTalk.exe, nothing was changed")
     return exes[0].parent
 
 
 def swap_script(pid: int, target: Path, new: Path) -> str:
-    """PowerShell that waits for Dolmetscher to close, swaps the program files, starts it again."""
+    """PowerShell that waits for QuickTalk to close, swaps the program files, starts it again."""
     q = lambda p: "'" + str(p).replace("'", "''") + "'"  # noqa: E731
     keep = ",".join(q(k) for k in sorted(KEEP))
     return f"""
@@ -154,14 +154,14 @@ try {{
   foreach ($n in $moved) {{ Move-Item -LiteralPath (Join-Path $old $n) -Destination $dir -Force -ErrorAction SilentlyContinue }}
 }}
 Remove-Item -LiteralPath (Join-Path $dir '_update') -Recurse -Force -ErrorAction SilentlyContinue
-Start-Process -FilePath (Join-Path $dir 'Dolmetscher.exe') -WorkingDirectory $dir
+Start-Process -FilePath (Join-Path $dir 'QuickTalk.exe') -WorkingDirectory $dir
 """
 
 
 def apply_after_exit(new: Path) -> None:
-    """Start the hidden swap helper. Dolmetscher must quit right after this."""
+    """Start the hidden swap helper. QuickTalk must quit right after this."""
     if not (FROZEN and sys.platform == "win32"):
-        raise UpdateError("updates install themselves only in Dolmetscher.exe (from source: git pull)")
+        raise UpdateError("updates install themselves only in QuickTalk.exe (from source: git pull)")
     script = swap_script(os.getpid(), app_dir(), new)
     enc = base64.b64encode(script.encode("utf-16-le")).decode()
     subprocess.Popen(["powershell.exe", "-NoProfile", "-WindowStyle", "Hidden", "-EncodedCommand", enc],

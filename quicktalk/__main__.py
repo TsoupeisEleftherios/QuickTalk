@@ -1,4 +1,4 @@
-"""Dolmetscher.exe  (or, from source:  python -m dolmetscher)
+"""QuickTalk.exe  (or, from source:  python -m quicktalk)
 
   (nothing)        start: subtitles on screen, tray icon next to the clock
   settings         only the settings window (normally: tray icon > Settings)
@@ -6,7 +6,7 @@
   devices          list audio devices
   test-translate   translate a line of text, to test the translator
   forget-discord   log out of Discord and delete the saved login
-  --uninstall      remove Dolmetscher (asks first)
+  --uninstall      remove QuickTalk (asks first)
 """
 
 from __future__ import annotations
@@ -28,7 +28,7 @@ def _dpi_aware() -> None:
 
 
 def _safe_streams() -> None:
-    """Text output can never crash Dolmetscher. Without a console (the normal case) output goes
+    """Text output can never crash QuickTalk. Without a console (the normal case) output goes
     nowhere, and Windows' default charset can't write Greek letters or emoji in names:
     so UTF-8, and anything unwritable is replaced instead of raising an error."""
     if sys.stdout is None or sys.stderr is None:  # started with pythonw (no console)
@@ -78,13 +78,13 @@ def _ensure_config(config_path: str) -> None:
     cfg = Path(config_path)
     default = cfg.resolve().parent / "config.default.toml"
     if not default.exists():
-        default = bundled("config.default.toml")  # inside Dolmetscher.exe
+        default = bundled("config.default.toml")  # inside QuickTalk.exe
     if not cfg.exists() and default.exists():
         shutil.copyfile(default, cfg)
 
 
 def _keep_files_in_folder(config_path: str) -> None:
-    """Model downloads (and their caches) stay inside the Dolmetscher folder,
+    """Model downloads (and their caches) stay inside the QuickTalk folder,
     so deleting the folder removes them. No telemetry from the model hub."""
     from pathlib import Path
 
@@ -182,7 +182,7 @@ def selftest() -> int:
 
     problems = []
     mods = ["tkinter", "numpy", "ctranslate2", "faster_whisper", "sentencepiece", "webrtcvad", "pystray", "PIL",
-            "psutil", "sv_ttk", "dolmetscher.runner", "dolmetscher.gui", "dolmetscher.app", "dolmetscher.pipeline"]
+            "psutil", "sv_ttk", "quicktalk.runner", "quicktalk.gui", "quicktalk.app", "quicktalk.pipeline"]
     if sys.platform == "win32":
         mods += ["proctap", "pyaudiowpatch", "pystray._win32"]
     for m in mods:
@@ -214,13 +214,13 @@ def selftest() -> int:
 
 def main() -> None:
     _safe_streams()
-    ap = argparse.ArgumentParser(prog="dolmetscher", description="Live voice chat subtitles for Discord")
+    ap = argparse.ArgumentParser(prog="quicktalk", description="Live voice chat subtitles for Discord")
     ap.add_argument("command", nargs="?", default="run",
                     choices=["run", "settings", "setup", "devices", "test-translate", "forget-discord", "selftest"])
     ap.add_argument("text", nargs="*")
-    ap.add_argument("-c", "--config", default=None, help="settings file (default: config.toml next to Dolmetscher)")
+    ap.add_argument("-c", "--config", default=None, help="settings file (default: config.toml next to QuickTalk)")
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--uninstall", action="store_true", help="remove Dolmetscher from this PC (asks first)")
+    ap.add_argument("--uninstall", action="store_true", help="remove QuickTalk from this PC (asks first)")
     ap.add_argument("--after", type=int, default=None, help=argparse.SUPPRESS)  # restart: wait for this process
     args = ap.parse_args()
     if args.command == "selftest":
@@ -228,7 +228,7 @@ def main() -> None:
     if args.config is None:
         from .paths import app_dir
 
-        # always the Dolmetscher folder, also when started from a shortcut with another start folder
+        # always the QuickTalk folder, also when started from a shortcut with another start folder
         args.config = str(app_dir() / "config.toml")
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO, format="%(levelname)s %(message)s")
     _dpi_aware()

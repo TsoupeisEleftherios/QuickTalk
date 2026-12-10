@@ -1,6 +1,6 @@
-# PyInstaller recipe for Dolmetscher.exe. Build with build.bat (or: pyinstaller packaging/dolmetscher.spec).
+# PyInstaller recipe for QuickTalk.exe. Build with build.bat (or: pyinstaller packaging/quicktalk.spec).
 #
-# Result: dist/Dolmetscher/ with Dolmetscher.exe and an _internal folder next to it.
+# Result: dist/QuickTalk/ with QuickTalk.exe and an _internal folder next to it.
 # A one-folder build on purpose: a single-file exe would unpack ~300 MB to a temp folder on
 # every start (slow, and antivirus programs often flag that behaviour).
 import sys
@@ -26,9 +26,9 @@ for optional in ("proctap", "pyaudiowpatch"):    # Windows audio capture
     binaries += collect_dynamic_libs(optional)
     datas += collect_data_files(optional)
 
-icon = ROOT / "packaging" / "dolmetscher.ico"
+icon = ROOT / "packaging" / "quicktalk.ico"
 if not icon.exists():
-    from dolmetscher.tray import make_icon_image
+    from quicktalk.tray import make_icon_image
 
     make_icon_image(True, 256).save(icon, format="ICO", sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
 
@@ -47,9 +47,9 @@ pyz = PYZ(a.pure)
 exe = EXE(
     pyz, a.scripts, [],
     exclude_binaries=True,
-    name="Dolmetscher",
+    name="QuickTalk",
     console=False,          # no black window, only the subtitles and the tray icon
     icon=str(icon),
     upx=False,              # packed exes get flagged by antivirus programs more often
 )
-coll = COLLECT(exe, a.binaries, a.datas, name="Dolmetscher", upx=False)
+coll = COLLECT(exe, a.binaries, a.datas, name="QuickTalk", upx=False)

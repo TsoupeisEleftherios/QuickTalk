@@ -90,7 +90,7 @@ class Overlay:
         self.exclude_hwnds: set[int] = set()
 
         self.win = win = tk.Toplevel(master)
-        win.title("Dolmetscher")
+        win.title("QuickTalk")
         win.overrideredirect(True)
         win.attributes("-topmost", True)
         win.configure(bg=KEY)

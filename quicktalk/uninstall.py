@@ -1,14 +1,14 @@
-"""Uninstall from inside the app (Settings > Advanced > Uninstall, or Dolmetscher.exe --uninstall).
+"""Uninstall from inside the app (Settings > Advanced > Uninstall, or QuickTalk.exe --uninstall).
 
-Removes everything Dolmetscher put on this PC and changes nothing else:
+Removes everything QuickTalk put on this PC and changes nothing else:
   1. cancels the Discord login with Discord and deletes the saved login and app secret
-     (%APPDATA%\\Dolmetscher)
+     (%APPDATA%\\QuickTalk)
   2. removes the tray icon entry Windows remembers for it
   3. removes its firewall rules, only if there are any (Windows asks for admin for that step)
-  4. deletes the Dolmetscher folder (program, models, GPU files, friends, logs), right after
-     Dolmetscher has closed
+  4. deletes the QuickTalk folder (program, models, GPU files, friends, logs), right after
+     QuickTalk has closed
 
-It refuses to delete a folder that doesn't look like Dolmetscher.
+It refuses to delete a folder that doesn't look like QuickTalk.
 """
 
 from __future__ import annotations
@@ -28,7 +28,7 @@ WIN = sys.platform == "win32"
 NO_WINDOW = 0x08000000
 
 
-def looks_like_dolmetscher(folder: Path) -> bool:
+def looks_like_quicktalk(folder: Path) -> bool:
     """Only ever delete our own folder: never a drive, the user folder or Windows."""
     folder = folder.resolve()
     if len(folder.parts) <= 2:  # C:\ or C:\Something directly
@@ -36,14 +36,17 @@ def looks_like_dolmetscher(folder: Path) -> bool:
     home = Path.home().resolve()
     if folder in (home, home / "Downloads", home / "Desktop", home / "Documents"):
         return False
-    exe = folder / "Dolmetscher.exe"
-    src = folder / "dolmetscher" / "runner.py"
+    exe = folder / "QuickTalk.exe"
+    src = folder / "quicktalk" / "runner.py"
     return exe.exists() or src.exists()
 
 
 def token_dir() -> Path | None:
-    appdata = os.environ.get("APPDATA")
-    return Path(appdata) / "Dolmetscher" if appdata else None
+    if not os.environ.get("APPDATA"):
+        return None
+    from .discord_rpc import data_dir
+
+    return data_dir()
 
 
 def _under(path: str, folder: Path) -> bool:
@@ -79,7 +82,7 @@ def tray_entries(folder: Path) -> list[str]:
                             except OSError:
                                 return ""
                         exe, tip = val("ExecutablePath"), val("InitialTooltip")
-                    if (exe and _under(exe, folder)) or tip.startswith("Dolmetscher"):
+                    if (exe and _under(exe, folder)) or tip.startswith(("QuickTalk", "Dolmetscher")):
                         keys.append(root + "\\" + sub)
                 except OSError:
                     continue
@@ -120,8 +123,8 @@ def plan(folder: Path | None = None) -> list[str]:
     if tray_entries(folder):
         steps.append("the tray icon entry Windows remembers")
     if firewall_rules(folder):
-        steps.append("Dolmetscher's firewall rules (Windows asks for admin for this one step)")
-    steps.append(f"the Dolmetscher folder with the program, models, GPU files, friends and logs: {folder}")
+        steps.append("QuickTalk's firewall rules (Windows asks for admin for this one step)")
+    steps.append(f"the QuickTalk folder with the program, models, GPU files, friends and logs: {folder}")
     return steps
 
 
@@ -161,9 +164,9 @@ def run(cfg, folder: Path | None = None) -> list[str]:
 
 
 def delete_folder_after_exit(folder: Path | None = None) -> bool:
-    """A tiny hidden helper waits until Dolmetscher has closed, then deletes the folder."""
+    """A tiny hidden helper waits until QuickTalk has closed, then deletes the folder."""
     folder = folder or app_dir()
-    if not WIN or not looks_like_dolmetscher(folder):
+    if not WIN or not looks_like_quicktalk(folder):
         return False
     script = (f"$p={os.getpid()}; while (Get-Process -Id $p -ErrorAction SilentlyContinue) {{ Start-Sleep -Milliseconds 300 }}; "
               f"Start-Sleep -Seconds 1; Remove-Item -LiteralPath '{str(folder).replace(chr(39), chr(39) * 2)}' -Recurse -Force "
@@ -175,21 +178,21 @@ def delete_folder_after_exit(folder: Path | None = None) -> bool:
 
 
 def interactive(cfg, parent=None) -> bool:
-    """Ask, then uninstall. Returns True if Dolmetscher should now quit."""
+    """Ask, then uninstall. Returns True if QuickTalk should now quit."""
     from tkinter import messagebox
 
     folder = app_dir()
-    if not looks_like_dolmetscher(folder):
-        messagebox.showerror("Dolmetscher", f"This doesn't look like a Dolmetscher folder:\n{folder}\nNothing was changed.",
+    if not looks_like_quicktalk(folder):
+        messagebox.showerror("QuickTalk", f"This doesn't look like a QuickTalk folder:\n{folder}\nNothing was changed.",
                              parent=parent)
         return False
     steps = plan(folder)
     text = ("This removes:\n\n" + "\n".join(f"  - {s}" for s in steps) +
             "\n\nNot touched: Discord, your games, Windows settings, any other program."
-            + ("" if FROZEN else "\n(Python itself stays installed.)") + "\n\nUninstall Dolmetscher?")
-    if not messagebox.askyesno("Uninstall Dolmetscher", text, icon="warning", parent=parent):
+            + ("" if FROZEN else "\n(Python itself stays installed.)") + "\n\nUninstall QuickTalk?")
+    if not messagebox.askyesno("Uninstall QuickTalk", text, icon="warning", parent=parent):
         return False
-    try:  # started with --uninstall while Dolmetscher runs: close it, or its files can't be deleted
+    try:  # started with --uninstall while QuickTalk runs: close it, or its files can't be deleted
         from .runner import _running_copy
 
         other = _running_copy()
@@ -200,11 +203,11 @@ def interactive(cfg, parent=None) -> bool:
         pass
     done = run(cfg, folder)
     delete_folder_after_exit(folder)
-    messagebox.showinfo("Dolmetscher", "\n".join(done + [
-        "Dolmetscher closes now and its folder is deleted right after.",
+    messagebox.showinfo("QuickTalk", "\n".join(done + [
+        "QuickTalk closes now and its folder is deleted right after.",
         "",
         "Only you can do these (optional):",
         "  - delete your Discord app at discord.com/developers/applications",
-        "  - Discord > User Settings > Authorized Apps: Dolmetscher should be gone",
+        "  - Discord > User Settings > Authorized Apps: QuickTalk should be gone",
     ]), parent=parent)
     return True

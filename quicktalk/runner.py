@@ -1,4 +1,4 @@
-"""Dolmetscher without any window: only the subtitles, controlled by hotkeys.
+"""QuickTalk without any window: only the subtitles, controlled by hotkeys.
 
 Tray icon (hidden icons, next to the clock): left-click shows/hides the
 subtitles, right-click has sizes, settings and Quit.
@@ -26,7 +26,7 @@ from pathlib import Path
 
 from .config import load_config, load_config_safe, set_values
 
-log = logging.getLogger("dolmetscher")
+log = logging.getLogger("quicktalk")
 
 # settings that only change how subtitles look: no engine restart needed
 LOOK_ONLY = {"overlay", "hotkeys", "app"}
@@ -47,7 +47,7 @@ def single_instance() -> bool:
     global _MUTEX
     if _MUTEX:
         return True  # we already own it
-    handle = k32.CreateMutexW(None, False, "Local\\DolmetscherSubtitles")
+    handle = k32.CreateMutexW(None, False, "Local\\QuickTalkSubtitles")
     if ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS: someone else has it
         if handle:
             k32.CloseHandle(handle)  # don't keep it alive, or it never goes away when they quit
@@ -159,7 +159,7 @@ class Runner:
 
         from .paths import FROZEN
 
-        args = [sys.executable] + ([] if FROZEN else ["-m", "dolmetscher"]) + ["--after", str(os.getpid())]
+        args = [sys.executable] + ([] if FROZEN else ["-m", "quicktalk"]) + ["--after", str(os.getpid())]
         flags = 0x08000000 if sys.platform == "win32" else 0  # no console window
         subprocess.Popen(args, cwd=os.getcwd(), creationflags=flags, close_fds=True)
         self.ui.put({"type": "quit"})
@@ -310,13 +310,13 @@ class Runner:
                 self.ui.put({"type": "status", "text": self._help_line(), "seconds": 10})
             except Exception as exc:
                 log.exception("start failed")
-                self.ui.put({"type": "error", "text": f"Dolmetscher could not start: {exc}"})
+                self.ui.put({"type": "error", "text": f"QuickTalk could not start: {exc}"})
 
         threading.Thread(target=run, daemon=True).start()
 
     def _help_line(self) -> str:
         h = self.cfg.hotkeys
-        return (f"Dolmetscher ready (icon in hidden icons).  {_pretty(h.toggle)} hide   {_pretty(h.get('pause', ''))} pause   "
+        return (f"QuickTalk ready (icon in hidden icons).  {_pretty(h.toggle)} hide   {_pretty(h.get('pause', ''))} pause   "
                 f"{_pretty(h.text_bigger)}/{_pretty(h.text_smaller).split('+')[-1]} subtitle size   "
                 f"{_pretty(h.names_bigger)}/{_pretty(h.names_smaller).split('+')[-1]} name size   {_pretty(h.quit)} quit")
 
@@ -466,7 +466,7 @@ class Runner:
             new = self.update_info is None or self.update_info.get("version") != ev["info"].get("version")
             self.update_info = ev["info"]
             if new:
-                self.overlay.show_status(f"Dolmetscher {ev['info']['version']} is out: tray icon > Update.", 8)
+                self.overlay.show_status(f"QuickTalk {ev['info']['version']} is out: tray icon > Update.", 8)
             if self.tray:
                 self.tray.refresh()
         elif t == "open_recent":
@@ -508,7 +508,7 @@ class Runner:
             self.tray = None
 
     def run(self) -> None:
-        self.overlay.show_status(self._config_problem or "Dolmetscher starting...", 30)
+        self.overlay.show_status(self._config_problem or "QuickTalk starting...", 30)
         self._start_tray()
         self._start_engine()
         self._hotkeys()
@@ -578,7 +578,7 @@ def show_error_box(text: str, icon: int = 0x10) -> None:
     if sys.platform == "win32":
         import ctypes
 
-        ctypes.windll.user32.MessageBoxW(None, text, "Dolmetscher", icon | 0x40000)  # topmost
+        ctypes.windll.user32.MessageBoxW(None, text, "QuickTalk", icon | 0x40000)  # topmost
 
 
 PID_FILE = Path("logs") / "running.pid"
@@ -602,7 +602,7 @@ def _remove_pid() -> None:
 
 
 def _running_copy():
-    """The other Dolmetscher process, checked to really be ours before anything is done to it."""
+    """The other QuickTalk process, checked to really be ours before anything is done to it."""
     try:
         import psutil
 
@@ -612,7 +612,7 @@ def _running_copy():
         p = psutil.Process(pid)
         cmd = " ".join(p.cmdline()).lower()
         exe = (p.exe() or "").lower()
-        if exe == sys.executable.lower() or "dolmetscher" in cmd or exe.endswith("dolmetscher.exe"):
+        if exe == sys.executable.lower() or "quicktalk" in cmd or exe.endswith("quicktalk.exe"):
             return p
     except Exception:
         return None
@@ -625,7 +625,7 @@ def _ask_yes_no(text: str) -> bool:
         return False
     import ctypes
 
-    return ctypes.windll.user32.MessageBoxW(None, text, "Dolmetscher", 0x04 | 0x20 | 0x40000) == 6  # Yes
+    return ctypes.windll.user32.MessageBoxW(None, text, "QuickTalk", 0x04 | 0x20 | 0x40000) == 6  # Yes
 
 
 def _wait_for_exit(pid: int, seconds: float = 15) -> None:
@@ -644,10 +644,10 @@ def main(config_path: str, after_pid: int | None = None) -> None:
     if not single_instance():
         other = _running_copy()
         if other is None:
-            show_error_box("Dolmetscher is already running: its icon is in the hidden icons next to the clock.",
+            show_error_box("QuickTalk is already running: its icon is in the hidden icons next to the clock.",
                            icon=0x40)
             return
-        if not _ask_yes_no("Dolmetscher is already running (its icon is in the hidden icons next to the clock).\n\n"
+        if not _ask_yes_no("QuickTalk is already running (its icon is in the hidden icons next to the clock).\n\n"
                            "Close it and start again? Use this if it doesn't respond."):
             return
         try:
@@ -662,15 +662,15 @@ def main(config_path: str, after_pid: int | None = None) -> None:
                 break
             _t.sleep(0.25)
         else:
-            show_error_box("Could not close the running Dolmetscher. Restart Windows or end it in Task Manager.")
+            show_error_box("Could not close the running QuickTalk. Restart Windows or end it in Task Manager.")
             return
     _write_pid()
     try:
         Runner(Path(config_path).name).run()
     except Exception as exc:
-        log.exception("Dolmetscher stopped")
-        show_error_box(f"Dolmetscher stopped because of an error:\n\n{exc}\n\n"
-                       "Details are in logs\\errors.log in the Dolmetscher folder.")
+        log.exception("QuickTalk stopped")
+        show_error_box(f"QuickTalk stopped because of an error:\n\n{exc}\n\n"
+                       "Details are in logs\\errors.log in the QuickTalk folder.")
     finally:
         _remove_pid()
         logging.shutdown()

@@ -5,8 +5,8 @@ Three tabs:
   Discord names  5 guided steps with Copy/Paste buttons, Connect, live status
   Advanced       everything else
 
-Opened from the tray it runs inside Dolmetscher (live status, applies at once).
-"Dolmetscher.exe settings" still opens it on its own, as a fallback.
+Opened from the tray it runs inside QuickTalk (live status, applies at once).
+"QuickTalk.exe settings" still opens it on its own, as a fallback.
 """
 
 from __future__ import annotations
@@ -45,7 +45,7 @@ COLOR_MODES = {True: "Name and subtitle", False: "Name only"}
 HOTKEYS = [("toggle", "Show / hide subtitles"), ("pause", "Pause / resume translating"),
            ("replay", "Show the last lines again"), ("mute_last", "Mute whoever spoke last"), ("unmute_all", "Undo hotkey mutes"),
            ("text_bigger", "Subtitles bigger"), ("text_smaller", "Subtitles smaller"),
-           ("names_bigger", "Names bigger"), ("names_smaller", "Names smaller"), ("quit", "Quit Dolmetscher")]
+           ("names_bigger", "Names bigger"), ("names_smaller", "Names smaller"), ("quit", "Quit QuickTalk")]
 POSITIONS = {"bottom": "Bottom middle", "top": "Top middle", "bottom-left": "Bottom left", "bottom-right": "Bottom right",
              "top-left": "Top left", "top-right": "Top right"}
 NONE = "None"
@@ -53,15 +53,15 @@ NONE = "None"
 
 class App:
     def __init__(self, config_path: str, master=None, live=None, start_tab: str = "basics", on_close=None):
-        """master: the running Dolmetscher's Tk root (window opens inside it), or None (stand-alone).
-        live: the running Dolmetscher, for Connect and the live Discord status."""
+        """master: the running QuickTalk's Tk root (window opens inside it), or None (stand-alone).
+        live: the running QuickTalk, for Connect and the live Discord status."""
         self.config_path = config_path
         self.live = live
         self.on_close = on_close
         self.cfg, problem = load_config_safe(config_path)
         self.standalone = master is None
         if live is not None and getattr(live, "profiles", None) is not None:
-            self.profiles = live.profiles  # the same friends the running Dolmetscher uses
+            self.profiles = live.profiles  # the same friends the running QuickTalk uses
         else:
             from .profiles import FriendProfiles, profiles_path
 
@@ -69,7 +69,7 @@ class App:
         self._friends_seen = None
         self._selected_uid = None
         self.root = root = tk.Tk() if self.standalone else tk.Toplevel(master)
-        root.title("Dolmetscher settings")
+        root.title("QuickTalk settings")
         root.geometry("780x720")
         root.minsize(680, 520)
         root.protocol("WM_DELETE_WINDOW", self.close)
@@ -255,9 +255,9 @@ class App:
         if ok:
             self.lbl_gpu.configure(text="✓ NVIDIA GPU support is working.")
         elif why == "no NVIDIA GPU" or why.startswith("CUDA not available"):
-            self.lbl_gpu.configure(text="No NVIDIA graphics card found: Dolmetscher runs on the CPU (Light quality).")
+            self.lbl_gpu.configure(text="No NVIDIA graphics card found: QuickTalk runs on the CPU (Light quality).")
         elif gpu_install.installed():
-            self.lbl_gpu.configure(text="GPU support is installed. Quit and start Dolmetscher again to use it.")
+            self.lbl_gpu.configure(text="GPU support is installed. Quit and start QuickTalk again to use it.")
         else:
             self.lbl_gpu.configure(text="NVIDIA graphics card found. GPU support makes subtitles several times faster "
                                         "(one download of about 1.3 GB from NVIDIA's files on pypi.org, checked before use).")
@@ -274,7 +274,7 @@ class App:
             self.btn_gpu.configure(text="Stopping...")
             return
         if not messagebox.askyesno("GPU support", "Download NVIDIA's GPU libraries now (about 1.3 GB)?\n\n"
-                                   "They go into the gpu folder next to Dolmetscher. Every file is checked "
+                                   "They go into the gpu folder next to QuickTalk. Every file is checked "
                                    "against a known checksum before it's used. You can keep playing meanwhile.",
                                    parent=self.root):
             return
@@ -320,7 +320,7 @@ class App:
             self.btn_gpu.pack_forget()
             if last[0] == "done":
                 self.lbl_gpu.configure(text="✓ GPU support installed.")
-                if self.live and messagebox.askyesno("GPU support", "Installed. Restart Dolmetscher now to use the GPU?",
+                if self.live and messagebox.askyesno("GPU support", "Installed. Restart QuickTalk now to use the GPU?",
                                                      parent=self.root):
                     self.live.restart()
             elif last[0] == "cancelled":
@@ -390,9 +390,9 @@ class App:
 
         info = self._update_info
         notes = (info.get("notes") or "").strip()
-        if not messagebox.askyesno("Update Dolmetscher", f"Update to version {info['version']}?\n\n"
+        if not messagebox.askyesno("Update QuickTalk", f"Update to version {info['version']}?\n\n"
                                    + (notes[:600] + "\n\n" if notes else "")
-                                   + "Your settings, friends and models stay. Dolmetscher restarts by itself.",
+                                   + "Your settings, friends and models stay. QuickTalk restarts by itself.",
                                    parent=self.root):
             return
         self.btn_update.configure(state="disabled")
@@ -433,7 +433,7 @@ class App:
             except Exception as exc:
                 self.lbl_update.configure(text=f"Update didn't work: {exc}")
                 return
-            self.lbl_update.configure(text="Installing: Dolmetscher closes and starts again in a few seconds.")
+            self.lbl_update.configure(text="Installing: QuickTalk closes and starts again in a few seconds.")
             if self.live:
                 self.live.ui.put({"type": "quit"})
             else:
@@ -470,7 +470,7 @@ class App:
 
         c = self._card(p, 1, "Create your Discord app",
                        "Click the button and log in with your normal Discord account. Click New Application "
-                       "(top right), type Dolmetscher, tick the box, click Create.")
+                       "(top right), type QuickTalk, tick the box, click Create.")
         ttk.Button(c, text="Open Discord Developer Portal", command=lambda: webbrowser.open(PORTAL)).pack(anchor="w")
 
         c = self._card(p, 2, "Copy the Client ID",
@@ -487,7 +487,7 @@ class App:
 
         c = self._card(p, 3, "Copy the Client Secret",
                        "On the same page click Reset Secret, then Yes, do it!, then Copy, then click Paste here. "
-                       "It works like a password: Dolmetscher keeps it encrypted on this PC only.")
+                       "It works like a password: QuickTalk keeps it encrypted on this PC only.")
         row = ttk.Frame(c, style="Row.TFrame")
         row.pack(fill="x")
         self.ent_secret = ttk.Entry(row, width=32, show="•")
@@ -522,12 +522,12 @@ class App:
                                  wraplength=660, justify="left", anchor="w")
         self.lbl_live.pack(fill="x", pady=(10, 0))
         if self.standalone:
-            self.lbl_live.configure(text="Dolmetscher isn't running. Click Save, then start Dolmetscher: it connects by itself.")
+            self.lbl_live.configure(text="QuickTalk isn't running. Click Save, then start QuickTalk: it connects by itself.")
 
         # who is in the call right now: untick someone and they are not translated at all
         ttk.Label(p, text="In your voice channel now", style="Big.TLabel").pack(anchor="w", pady=(18, 2))
         ttk.Label(p, style="Muted.TLabel", wraplength=690, justify="left", text=(
-            "Untick someone and Dolmetscher doesn't translate them at all (a music bot, a friend who "
+            "Untick someone and QuickTalk doesn't translate them at all (a music bot, a friend who "
             "speaks your language). That also saves GPU work. Remembered on the Friends tab.")).pack(anchor="w")
         self.call_box = ttk.Frame(p)
         self.call_box.pack(fill="x", pady=(6, 0))
@@ -601,7 +601,7 @@ class App:
         ttk.Label(p, text="Your friends", style="Big.TLabel").pack(anchor="w")
         ttk.Label(p, style="Muted.TLabel", wraplength=690, justify="left", text=(
             "Everyone you talk with on Discord shows up here with their own color. Pick a color, a language "
-            "or a shorter name per friend. Saved only in the Dolmetscher folder (profiles/friends.json), "
+            "or a shorter name per friend. Saved only in the QuickTalk folder (profiles/friends.json), "
             "never what anyone said. Changes apply at once.")).pack(anchor="w", pady=(2, 8))
         self.var_remember = tk.BooleanVar()
         ttk.Checkbutton(p, text="Remember friends I talk with", variable=self.var_remember,
@@ -745,7 +745,7 @@ class App:
         if not self._selected_uid:
             return
         f = self.profiles.get(self._selected_uid) or {}
-        if messagebox.askyesno("Dolmetscher", f"Forget {f.get('alias') or f.get('name', 'this friend')}?\n"
+        if messagebox.askyesno("QuickTalk", f"Forget {f.get('alias') or f.get('name', 'this friend')}?\n"
                                "Their color and settings are removed.", parent=self.root):
             self.profiles.remove(self._selected_uid)
             self._selected_uid = None
@@ -754,7 +754,7 @@ class App:
             self._refresh_friends(keep_selection=False)
 
     def _forget_all(self):
-        if messagebox.askyesno("Dolmetscher", "Forget all friends and their colors and settings?", parent=self.root):
+        if messagebox.askyesno("QuickTalk", "Forget all friends and their colors and settings?", parent=self.root):
             self.profiles.clear()
             self._selected_uid = None
             self.lbl_fsel.configure(text="Select a friend above", fg=MUTED)
@@ -788,7 +788,7 @@ class App:
 
         ttk.Label(p, text="Gaming", style="H.TLabel").pack(anchor="w", pady=(14, 6))
         self.var_lowprio = tk.BooleanVar()
-        ttk.Checkbutton(p, text="Let my game go first (Dolmetscher runs at lower priority)", variable=self.var_lowprio).pack(anchor="w")
+        ttk.Checkbutton(p, text="Let my game go first (QuickTalk runs at lower priority)", variable=self.var_lowprio).pack(anchor="w")
         self.var_gamemode = tk.BooleanVar()
         ttk.Checkbutton(p, text="Game mode: lighter speech model while a game is in front, the accurate one on the desktop",
                         variable=self.var_gamemode).pack(anchor="w")
@@ -857,11 +857,11 @@ class App:
         if self._update_info:
             self._show_update(self._update_info)
 
-        ttk.Label(p, text="Remove Dolmetscher", style="H.TLabel").pack(anchor="w", pady=(18, 4))
+        ttk.Label(p, text="Remove QuickTalk", style="H.TLabel").pack(anchor="w", pady=(18, 4))
         ttk.Label(p, style="Muted.TLabel", wraplength=680, justify="left", text=(
             "Cancels the Discord login, removes the tray entry and any firewall rule, then deletes the "
-            "Dolmetscher folder. It shows the list first and asks once.")).pack(anchor="w")
-        ttk.Button(p, text="Uninstall Dolmetscher...", command=self._uninstall).pack(anchor="w", pady=(6, 0))
+            "QuickTalk folder. It shows the list first and asks once.")).pack(anchor="w")
+        ttk.Button(p, text="Uninstall QuickTalk...", command=self._uninstall).pack(anchor="w", pady=(6, 0))
 
     def _open_web(self):
         url = self.live.web_url() if self.live else None
@@ -979,7 +979,7 @@ class App:
             save_config(self._collect(), self.config_path)
             self.cfg, _ = load_config_safe(self.config_path)
         except Exception as exc:
-            messagebox.showerror("Dolmetscher", f"Could not save settings:\n{exc}", parent=self.root)
+            messagebox.showerror("QuickTalk", f"Could not save settings:\n{exc}", parent=self.root)
             return False
         self.ent_secret.delete(0, "end")
         self._show_secret_state()
@@ -987,7 +987,7 @@ class App:
             self.live.reload_now()
         if not quiet:
             self._set_status("Saved." + (" Changes are applied now." if self.live else
-                                         " Start Dolmetscher to use them."), OK)
+                                         " Start QuickTalk to use them."), OK)
         return True
 
     # ------------------------------------------------------------ Discord actions
@@ -1006,7 +1006,7 @@ class App:
         if not self.save(quiet=True):
             return
         if not self.live:
-            self._set_live("Saved. Start Dolmetscher now: it connects and Discord asks you to Authorize once.", OK)
+            self._set_live("Saved. Start QuickTalk now: it connects and Discord asks you to Authorize once.", OK)
             return
         self.live.connect_discord()
         self._set_live("Connecting... look for the Discord window and click Authorize.", WAIT)
@@ -1117,7 +1117,7 @@ def _plain(section) -> dict:
 
 class RecentLines:
     """Tray > Recent subtitles: the last lines, in case you missed one mid-fight.
-    Kept only in memory while Dolmetscher runs, never written to disk."""
+    Kept only in memory while QuickTalk runs, never written to disk."""
 
     def __init__(self, master, history, on_close=None):
         self.history = history
@@ -1129,7 +1129,7 @@ class RecentLines:
         except Exception:
             pass
         self.root = root = tk.Toplevel(master)
-        root.title("Dolmetscher - recent subtitles")
+        root.title("QuickTalk - recent subtitles")
         root.geometry("640x420")
         root.minsize(420, 240)
         root.configure(bg="#1c1c1c")
@@ -1137,7 +1137,7 @@ class RecentLines:
         root.protocol("WM_DELETE_WINDOW", self.close)
         bar = tk.Frame(root, bg="#1c1c1c")
         bar.pack(fill="x", padx=12, pady=(10, 4))
-        tk.Label(bar, text="Recent subtitles (only in memory, gone when Dolmetscher closes)",
+        tk.Label(bar, text="Recent subtitles (only in memory, gone when QuickTalk closes)",
                  bg="#1c1c1c", fg=MUTED, font=("Segoe UI", 9)).pack(side="left")
         ttk.Button(bar, text="Copy all", command=self.copy).pack(side="right")
         self.text = tk.Text(root, bg="#202020", fg=FG, insertbackground=FG, relief="flat", wrap="word",

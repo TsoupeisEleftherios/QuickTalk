@@ -1,4 +1,4 @@
-# Dolmetscher settings. Easiest: tray icon > Settings. This file is for people who like editing by hand.
+# QuickTalk settings. Easiest: tray icon > Settings. This file is for people who like editing by hand.
 # Language codes: de, en, el, fr, es, it, pt, nl, pl, ru, tr, uk, ar, ja, ko, zh ... (any Whisper code)
 
 [languages]

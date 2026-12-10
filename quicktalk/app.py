@@ -18,7 +18,7 @@ from .config import resolved_engine, resolved_model
 from .discord_rpc import get_client_secret, has_client_secret
 from .sources import AudioRing, open_source
 
-log = logging.getLogger("dolmetscher")
+log = logging.getLogger("quicktalk")
 
 
 class Engine:

@@ -2,7 +2,7 @@
 
 faster-whisper (CTranslate2) needs NVIDIA's cuBLAS 12 and cuDNN 9 libraries,
 which Windows doesn't ship. Settings > Basics > Add GPU support puts them into
-the gpu folder next to Dolmetscher (see gpu_install.py). Developers running from
+the gpu folder next to QuickTalk (see gpu_install.py). Developers running from
 source can also pip-install them (nvidia-cublas-cu12, nvidia-cudnn-cu12), which
 lands them in site-packages/nvidia/<lib>/bin. Nobody looks in either place by
 default, so we register those folders before CTranslate2 needs them.

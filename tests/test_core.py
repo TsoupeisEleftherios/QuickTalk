@@ -9,17 +9,17 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from dolmetscher.audio_util import normalize_peak, resample
-from dolmetscher.config import DEFAULTS, _wrap, load_config, resolved_engine, resolved_model, save_config, validate
-from dolmetscher.discord_rpc import DiscordVoiceWatcher, TokenStore
-from dolmetscher.pipeline import LanguagePicker, Pipeline
-from dolmetscher.router import SampleFifo, VoiceRouter
-from dolmetscher.segmenter import SpeakerSegmenter, VadSegmenter
-from dolmetscher.sources import AudioRing
-from dolmetscher.stt import is_hallucination
-from dolmetscher.translate import LocalTranslator, _split_sentences
-from dolmetscher.vad import SpeechSegmenter
-from dolmetscher.webview import WebView
+from quicktalk.audio_util import normalize_peak, resample
+from quicktalk.config import DEFAULTS, _wrap, load_config, resolved_engine, resolved_model, save_config, validate
+from quicktalk.discord_rpc import DiscordVoiceWatcher, TokenStore
+from quicktalk.pipeline import LanguagePicker, Pipeline
+from quicktalk.router import SampleFifo, VoiceRouter
+from quicktalk.segmenter import SpeakerSegmenter, VadSegmenter
+from quicktalk.sources import AudioRing
+from quicktalk.stt import is_hallucination
+from quicktalk.translate import LocalTranslator, _split_sentences
+from quicktalk.vad import SpeechSegmenter
+from quicktalk.webview import WebView
 
 from .fake_discord import FakeDiscord
 
@@ -533,9 +533,9 @@ def test_voice_reply_router_mutes_and_plays():
 
 # ================================================================ whole engine, wired up, with fakes at the edges
 def test_engine_end_to_end_with_fake_discord(tmp_path, monkeypatch):
-    import dolmetscher.app as appmod
-    import dolmetscher.discord_rpc as rpc
-    import dolmetscher.stt as sttmod
+    import quicktalk.app as appmod
+    import quicktalk.discord_rpc as rpc
+    import quicktalk.stt as sttmod
 
     class FakeTranscriber(FakeSTT):
         device, model_name = "cpu", "small"
@@ -602,7 +602,7 @@ def test_engine_end_to_end_with_fake_discord(tmp_path, monkeypatch):
 
 # ================================================================ in-place config edits (hotkey size changes)
 def test_set_values_keeps_comments(tmp_path):
-    from dolmetscher.config import set_values
+    from quicktalk.config import set_values
 
     p = tmp_path / "c.toml"
     p.write_text('# my notes\n[overlay]   # look\ntext_size = 24      # subtitle text\nname_size = 22\n\n[web]\nport = 1\n', encoding="utf-8")
@@ -626,7 +626,7 @@ def test_old_config_keys_still_work(tmp_path):
 def test_set_values_on_shipped_config(tmp_path):
     import shutil
 
-    from dolmetscher.config import set_values
+    from quicktalk.config import set_values
 
     p = tmp_path / "c.toml"
     shutil.copy("config.default.toml", p)
@@ -642,7 +642,7 @@ def test_tray_menu_sends_the_right_commands(monkeypatch, tmp_path):
     import types
 
     monkeypatch.setenv("PYSTRAY_BACKEND", "dummy")
-    from dolmetscher.tray import Tray, make_icon_image
+    from quicktalk.tray import Tray, make_icon_image
 
     runner = types.SimpleNamespace(ui=queue.Queue(), cfg=load_config(None), engine=None,
                                    overlay=types.SimpleNamespace(visible=True), path=tmp_path / "config.toml")
@@ -651,10 +651,10 @@ def test_tray_menu_sends_the_right_commands(monkeypatch, tmp_path):
     tray.quit_grace = 0.05
     tray._force_exit = lambda: forced.append(True)  # the real one ends the process
     items = {str(i.text) if not callable(i.text) else "status": i for i in tray.menu.items if i is not tray.menu.SEPARATOR}
-    assert "Quit Dolmetscher" in items and "Show subtitles" in items
+    assert "Quit QuickTalk" in items and "Show subtitles" in items
     assert items["Show subtitles"].default and items["Show subtitles"].checked
 
-    for label in ("Quit Dolmetscher", "Show subtitles", "Names bigger", "Subtitles smaller"):
+    for label in ("Quit QuickTalk", "Show subtitles", "Names bigger", "Subtitles smaller"):
         items[label](tray.icon)
     got = [runner.ui.get_nowait() for _ in range(4)]
     assert got == [{"type": "quit"}, {"type": "toggle"}, {"type": "resize", "what": "name", "step": 2},
@@ -672,9 +672,9 @@ def test_tray_menu_sends_the_right_commands(monkeypatch, tmp_path):
 
 # ================================================================ uninstall: Discord login
 def test_forget_discord_revokes_then_deletes(tmp_path):
-    from dolmetscher.discord_rpc import forget_discord
+    from quicktalk.discord_rpc import forget_discord
 
-    store = TokenStore(tmp_path / "Dolmetscher" / "discord_token.bin")
+    store = TokenStore(tmp_path / "QuickTalk" / "discord_token.bin")
     store.save({"access_token": "a1", "refresh_token": "r1", "expires_at": time.time() + 60})
     sent = []
     cfg = cfg_with(discord={"client_id": "123", "client_secret": "sec"})
@@ -686,7 +686,7 @@ def test_forget_discord_revokes_then_deletes(tmp_path):
 
 
 def test_forget_discord_offline_still_deletes(tmp_path):
-    from dolmetscher.discord_rpc import forget_discord
+    from quicktalk.discord_rpc import forget_discord
 
     store = TokenStore(tmp_path / "t.bin")
     store.save({"access_token": "a1"})
@@ -730,8 +730,8 @@ class _CpuModel:
 
 
 def _transcriber(monkeypatch, gpu_ok=True):
-    import dolmetscher.gpu as gpu
-    import dolmetscher.stt as sttmod
+    import quicktalk.gpu as gpu
+    import quicktalk.stt as sttmod
 
     loads, statuses = [], []
     cpu = _CpuModel()
@@ -754,7 +754,7 @@ def test_broken_gpu_is_caught_at_startup(monkeypatch):
 
 
 def test_gpu_that_breaks_mid_game_switches_to_cpu(monkeypatch):
-    import dolmetscher.stt as sttmod
+    import quicktalk.stt as sttmod
 
     t, loads, statuses, cpu = _transcriber(monkeypatch)
     # pretend the warmup passed and the GPU dies later
@@ -772,7 +772,7 @@ def test_missing_gpu_libraries_go_straight_to_cpu_with_a_hint(monkeypatch):
 
 def test_warmup_really_runs_the_model(monkeypatch):
     """The old warmup used silence, which the speech filter skips, so a broken GPU passed."""
-    import dolmetscher.stt as sttmod
+    import quicktalk.stt as sttmod
 
     t, *_ , cpu = _transcriber(monkeypatch, gpu_ok=False)
     sttmod.Transcriber._warmup(t)
@@ -780,7 +780,7 @@ def test_warmup_really_runs_the_model(monkeypatch):
 
 
 def test_nvidia_dll_folders_are_found(tmp_path, monkeypatch):
-    import dolmetscher.gpu as gpu
+    import quicktalk.gpu as gpu
 
     for lib in ("cublas", "cudnn"):
         (tmp_path / "nvidia" / lib / "bin").mkdir(parents=True)
@@ -793,7 +793,7 @@ def test_nvidia_dll_folders_are_found(tmp_path, monkeypatch):
 def test_config_created_from_default_once(tmp_path):
     import shutil
 
-    from dolmetscher.__main__ import _ensure_config
+    from quicktalk.__main__ import _ensure_config
 
     shutil.copy("config.default.toml", tmp_path / "config.default.toml")
     target = tmp_path / "config.toml"
@@ -843,7 +843,7 @@ def test_authorize_request_matches_what_discord_accepts(tmp_path):
 
 
 def test_wrong_secret_stops_with_advice(tmp_path):
-    from dolmetscher.discord_rpc import AuthError
+    from quicktalk.discord_rpc import AuthError
 
     fake = FakeDiscord(str(tmp_path / "ipc"))
 
@@ -861,8 +861,8 @@ def test_wrong_secret_stops_with_advice(tmp_path):
 
 
 def test_retry_from_tray_is_one_new_attempt(tmp_path, monkeypatch):
-    import dolmetscher.app as appmod
-    import dolmetscher.discord_rpc as rpc
+    import quicktalk.app as appmod
+    import quicktalk.discord_rpc as rpc
 
     fake = FakeDiscord(str(tmp_path / "ipc"), authorize_error='OAuth2 Error: invalid_request: Missing "redirect_uri" in request.')
     real = rpc.DiscordVoiceWatcher
@@ -888,7 +888,7 @@ def test_retry_from_tray_is_one_new_attempt(tmp_path, monkeypatch):
 
 
 def test_client_refuses_anything_but_reading():
-    from dolmetscher.discord_rpc import ALLOWED_COMMANDS
+    from quicktalk.discord_rpc import ALLOWED_COMMANDS
 
     w = DiscordVoiceWatcher("1", "s", token_store=TokenStore(enabled=False))
     for cmd in ("SET_VOICE_SETTINGS", "SELECT_VOICE_CHANNEL", "SET_USER_VOICE_SETTINGS", "SET_ACTIVITY"):
@@ -906,14 +906,14 @@ def test_client_refuses_anything_but_reading():
     ("Discord did not answer AUTHORIZE", "No answer"),
 ])
 def test_error_advice(err, advice):
-    from dolmetscher.discord_rpc import explain
+    from quicktalk.discord_rpc import explain
 
     assert advice in explain(err)
 
 
 # ================================================================ config can't break the app
 def test_broken_config_falls_back_to_last_good(tmp_path):
-    from dolmetscher.config import load_config_safe, set_values
+    from quicktalk.config import load_config_safe, set_values
 
     p = tmp_path / "config.toml"
     p.write_text('[overlay]\ntext_size = 30\n', encoding="utf-8")
@@ -928,7 +928,7 @@ def test_broken_config_falls_back_to_last_good(tmp_path):
 
 
 def test_invalid_values_are_never_saved(tmp_path):
-    from dolmetscher.config import set_values
+    from quicktalk.config import set_values
 
     p = tmp_path / "config.toml"
     p.write_text('[languages]\nfriends = ["de"]\n', encoding="utf-8")
@@ -966,7 +966,7 @@ def test_discord_closed_retries_quietly_without_popups(tmp_path):
 
 # ================================================================ Client Secret is never stored in plain text
 def test_secret_is_stored_encrypted_not_in_config(tmp_path):
-    from dolmetscher.discord_rpc import _secret_store, get_client_secret, has_client_secret, set_client_secret
+    from quicktalk.discord_rpc import _secret_store, get_client_secret, has_client_secret, set_client_secret
 
     cfg = cfg_with(discord={"client_id": "123456789012345678"})
     assert not has_client_secret(cfg)
@@ -980,9 +980,9 @@ def test_secret_is_stored_encrypted_not_in_config(tmp_path):
 def test_old_plain_secret_is_moved_out_of_config(tmp_path):
     import types
 
-    from dolmetscher.config import set_values
-    from dolmetscher.discord_rpc import get_client_secret
-    from dolmetscher.runner import Runner
+    from quicktalk.config import set_values
+    from quicktalk.discord_rpc import get_client_secret
+    from quicktalk.runner import Runner
 
     p = tmp_path / "config.toml"
     p.write_text('[discord]\nclient_id = "123456789012345678"\nclient_secret = "old-plain"   # mine\n', encoding="utf-8")
@@ -997,8 +997,8 @@ def test_old_plain_secret_is_moved_out_of_config(tmp_path):
 def test_settings_status_texts(tmp_path):
     import types
 
-    from dolmetscher.discord_rpc import set_client_secret
-    from dolmetscher.runner import Runner
+    from quicktalk.discord_rpc import set_client_secret
+    from quicktalk.runner import Runner
 
     w = types.SimpleNamespace(auth_problem=None, connected=threading.Event(), members={"1": "Me", "2": "Jonas"},
                               self_id="1", channel_id="9")
@@ -1019,8 +1019,8 @@ def test_settings_status_texts(tmp_path):
 
 
 def test_logout_stays_logged_out_until_connect(tmp_path, monkeypatch):
-    import dolmetscher.app as appmod
-    import dolmetscher.discord_rpc as rpc
+    import quicktalk.app as appmod
+    import quicktalk.discord_rpc as rpc
 
     fake = FakeDiscord(str(tmp_path / "ipc"))
     good = lambda form: {"access_token": "tok-1", "refresh_token": "r", "expires_at": time.time() + 99}  # noqa: E731
@@ -1076,7 +1076,7 @@ def test_long_speech_is_cut_sooner():
 def test_automatic_fade_time():
     import types
 
-    from dolmetscher.overlay import Overlay
+    from quicktalk.overlay import Overlay
 
     ov = types.SimpleNamespace(cfg=cfg_with().overlay)
     secs = lambda text, partial=False: Overlay.line_seconds(ov, {"text": text, "partial": partial})  # noqa: E731
@@ -1088,7 +1088,7 @@ def test_automatic_fade_time():
 
 
 def test_update_moves_only_untouched_defaults(tmp_path):
-    from dolmetscher.config import migrate_config
+    from quicktalk.config import migrate_config
 
     p = tmp_path / "config.toml"
     p.write_text('[overlay]\nseconds_visible = 8\n\n[vad]\nend_silence_ms = 600\nmax_segment_s = 10   # mine\n', encoding="utf-8")
@@ -1096,7 +1096,7 @@ def test_update_moves_only_untouched_defaults(tmp_path):
     c = load_config(p)
     assert c.overlay.seconds_visible == 0 and c.vad.end_silence_ms == 450
     assert c.vad.max_segment_s == 10 and "# mine" in p.read_text(encoding="utf-8")   # user's own value kept
-    from dolmetscher.config import CONFIG_VERSION
+    from quicktalk.config import CONFIG_VERSION
 
     assert len(changes) == 2 and c.app.config_version == CONFIG_VERSION
     assert migrate_config(p) == []                              # runs once
@@ -1105,7 +1105,7 @@ def test_update_moves_only_untouched_defaults(tmp_path):
 def test_fresh_default_config_needs_no_update(tmp_path):
     import shutil
 
-    from dolmetscher.config import migrate_config
+    from quicktalk.config import migrate_config
 
     p = tmp_path / "config.toml"
     shutil.copy("config.default.toml", p)
@@ -1116,7 +1116,7 @@ def test_fresh_default_config_needs_no_update(tmp_path):
 
 # ================================================================ v1.0: friends, gaming, security
 def test_old_f8_hotkey_moves_to_ctrl_alt_h(tmp_path):
-    from dolmetscher.config import migrate_config
+    from quicktalk.config import migrate_config
 
     p = tmp_path / "config.toml"
     p.write_text('[hotkeys]\ntoggle = "f8"\nquit = "ctrl+alt+x"\n', encoding="utf-8")
@@ -1126,7 +1126,7 @@ def test_old_f8_hotkey_moves_to_ctrl_alt_h(tmp_path):
 
 
 def test_friends_remembered_by_id_with_distinct_colors(tmp_path):
-    from dolmetscher.profiles import PALETTE, FriendProfiles
+    from quicktalk.profiles import PALETTE, FriendProfiles
 
     p = tmp_path / "profiles" / "friends.json"
     fp = FriendProfiles(p)
@@ -1145,7 +1145,7 @@ def test_friends_remembered_by_id_with_distinct_colors(tmp_path):
 def test_profile_data_is_validated(tmp_path):
     import json
 
-    from dolmetscher.profiles import FriendProfiles
+    from quicktalk.profiles import FriendProfiles
 
     p = tmp_path / "friends.json"
     p.write_text(json.dumps({"friends": {
@@ -1161,7 +1161,7 @@ def test_profile_data_is_validated(tmp_path):
 
 
 def test_damaged_friends_file_is_kept_aside(tmp_path):
-    from dolmetscher.profiles import FriendProfiles
+    from quicktalk.profiles import FriendProfiles
 
     p = tmp_path / "friends.json"
     p.write_text("{ not json", encoding="utf-8")
@@ -1170,7 +1170,7 @@ def test_damaged_friends_file_is_kept_aside(tmp_path):
 
 
 def test_remember_off_writes_nothing_but_muting_still_works(tmp_path):
-    from dolmetscher.profiles import FriendProfiles
+    from quicktalk.profiles import FriendProfiles
 
     fp = FriendProfiles(tmp_path / "f.json", remember=False)
     fp.seen({"100000000000000002": "Jonas"})
@@ -1180,7 +1180,7 @@ def test_remember_off_writes_nothing_but_muting_still_works(tmp_path):
 
 
 def test_legacy_name_settings_carry_over(tmp_path):
-    from dolmetscher.profiles import FriendProfiles
+    from quicktalk.profiles import FriendProfiles
 
     fp = FriendProfiles(tmp_path / "f.json")
     fp.seen({"100000000000000002": "Jonas"}, legacy_lang={"jonas": "de"}, legacy_alias={"Jonas": "J"})
@@ -1188,7 +1188,7 @@ def test_legacy_name_settings_carry_over(tmp_path):
 
 
 def test_pipeline_uses_friend_profile(tmp_path):
-    from dolmetscher.profiles import FriendProfiles
+    from quicktalk.profiles import FriendProfiles
 
     fp = FriendProfiles(tmp_path / "f.json")
     uid = "100000000000000002"
@@ -1207,8 +1207,8 @@ def test_pipeline_uses_friend_profile(tmp_path):
 def test_hidden_friend_and_pause_cost_nothing(tmp_path, monkeypatch):
     import types
 
-    import dolmetscher.app as appmod
-    from dolmetscher.profiles import FriendProfiles
+    import quicktalk.app as appmod
+    from quicktalk.profiles import FriendProfiles
 
     fp = FriendProfiles(tmp_path / "f.json")
     bot, friend = "100000000000000009", "100000000000000002"
@@ -1246,7 +1246,7 @@ def test_hidden_friend_and_pause_cost_nothing(tmp_path, monkeypatch):
 
 
 def test_hotkey_parsing():
-    from dolmetscher.hotkeys import MOD_ALT, MOD_CONTROL, MOD_SHIFT, HotkeyError, parse
+    from quicktalk.hotkeys import MOD_ALT, MOD_CONTROL, MOD_SHIFT, HotkeyError, parse
 
     assert parse("ctrl+alt+h") == (MOD_CONTROL | MOD_ALT, ord("H"))
     assert parse("Ctrl + Alt + Page Up") == (MOD_CONTROL | MOD_ALT, 0x21)
@@ -1258,8 +1258,8 @@ def test_hotkey_parsing():
 
 
 def test_all_default_hotkeys_parse():
-    from dolmetscher.config import DEFAULTS
-    from dolmetscher.hotkeys import parse
+    from quicktalk.config import DEFAULTS
+    from quicktalk.hotkeys import parse
 
     for combo in DEFAULTS["hotkeys"].values():
         parse(combo)
@@ -1268,7 +1268,7 @@ def test_all_default_hotkeys_parse():
 def test_no_keyboard_hook_library_anywhere():
     import pathlib
 
-    for f in pathlib.Path("dolmetscher").glob("*.py"):
+    for f in pathlib.Path("quicktalk").glob("*.py"):
         text = f.read_text(encoding="utf-8")
         if f.name != "speak.py":                                   # optional, opt-in feature only
             assert "import keyboard" not in text, f.name
@@ -1298,7 +1298,7 @@ def test_webview_blocks_dns_rebinding_and_has_headers():
 
 
 def test_webview_limits_viewers():
-    from dolmetscher.webview import MAX_CLIENTS
+    from quicktalk.webview import MAX_CLIENTS
 
     web = WebView(port=0)
     web.start()
@@ -1322,7 +1322,7 @@ def test_zip_with_path_traversal_is_refused(tmp_path, monkeypatch):
     import io
     import zipfile
 
-    import dolmetscher.translate as tr
+    import quicktalk.translate as tr
 
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as z:
@@ -1343,7 +1343,7 @@ def test_zip_with_path_traversal_is_refused(tmp_path, monkeypatch):
 
 
 def test_downsampler_keeps_every_sample():
-    from dolmetscher.sources import Downsampler
+    from quicktalk.sources import Downsampler
 
     d = Downsampler(48000)
     sig = np.arange(48000, dtype=np.float32)
@@ -1377,7 +1377,7 @@ class _Cp1252Stdout:
 def _runner_stub(events):
     import types
 
-    from dolmetscher.runner import Runner
+    from quicktalk.runner import Runner
 
     shown, scheduled = [], []
     r = types.SimpleNamespace(
@@ -1395,7 +1395,7 @@ def _runner_stub(events):
 
 
 def test_names_with_greek_and_emoji_dont_stop_the_screen():
-    from dolmetscher.runner import Runner
+    from quicktalk.runner import Runner
 
     r, shown, scheduled = _runner_stub([
         {"type": "discord", "text": "Discord: in 'Φίλοι' with 3 others"},
@@ -1409,7 +1409,7 @@ def test_names_with_greek_and_emoji_dont_stop_the_screen():
 
 
 def test_pump_survives_a_broken_event():
-    from dolmetscher.runner import Runner
+    from quicktalk.runner import Runner
 
     r, shown, scheduled = _runner_stub([{"type": "final", "text": "first"}, {"no type": 1}, {"type": "final", "text": "after"}])
     Runner._pump(r)
@@ -1418,7 +1418,7 @@ def test_pump_survives_a_broken_event():
 
 
 def test_pump_survives_overlay_errors_and_stops_rescheduling_after_quit():
-    from dolmetscher.runner import Runner
+    from quicktalk.runner import Runner
 
     r, shown, scheduled = _runner_stub([{"type": "final", "text": "x"}])
 
@@ -1436,7 +1436,7 @@ def test_pump_survives_overlay_errors_and_stops_rescheduling_after_quit():
 def test_engine_loop_survives_errors(monkeypatch):
     import types
 
-    import dolmetscher.app as appmod
+    import quicktalk.app as appmod
 
     eng = appmod.Engine(cfg_with(), queue.Queue())
     done = []
@@ -1467,7 +1467,7 @@ def test_engine_loop_survives_errors(monkeypatch):
 
 
 def test_final_line_print_cannot_break_engine():
-    import dolmetscher.app as appmod
+    import quicktalk.app as appmod
 
     ui = queue.Queue()
     eng = appmod.Engine(cfg_with(), ui)
@@ -1479,7 +1479,7 @@ def test_final_line_print_cannot_break_engine():
 def test_streams_without_console_accept_any_text(monkeypatch):
     import sys
 
-    from dolmetscher import __main__ as m
+    from quicktalk import __main__ as m
 
     monkeypatch.setattr(sys, "stdout", None)
     monkeypatch.setattr(sys, "stderr", None)
@@ -1490,7 +1490,7 @@ def test_streams_without_console_accept_any_text(monkeypatch):
 
 # ---------------------------------------------------------------- cleaner text, less GPU
 def test_repeated_loops_are_removed_but_real_repeats_stay():
-    from dolmetscher.stt import collapse_repeats
+    from quicktalk.stt import collapse_repeats
 
     assert collapse_repeats("I have to change water everywhere 100% 100% 100%") == "I have to change water everywhere 100%"
     assert collapse_repeats("the game the game the game is on") == "the game is on"
@@ -1500,7 +1500,7 @@ def test_repeated_loops_are_removed_but_real_repeats_stay():
 
 
 def test_number_only_noise_tail_is_dropped():
-    from dolmetscher.stt import is_junk_tail
+    from quicktalk.stt import is_junk_tail
 
     assert is_junk_tail("100% 100%", no_speech_prob=0.4, avg_logprob=-0.3)
     assert not is_junk_tail("100%", no_speech_prob=0.05, avg_logprob=-0.2)   # said clearly: kept
@@ -1508,7 +1508,7 @@ def test_number_only_noise_tail_is_dropped():
 
 
 def test_previews_are_off_by_default_and_old_configs_move_over(tmp_path):
-    from dolmetscher.config import migrate_config
+    from quicktalk.config import migrate_config
 
     assert DEFAULTS["accuracy"]["live_preview"] == "off"
     p = tmp_path / "config.toml"
@@ -1554,7 +1554,7 @@ def test_speed_summary_for_settings():
 
 
 def test_recent_lines_are_kept_in_memory_and_follow_growing_lines():
-    from dolmetscher.runner import Runner
+    from quicktalk.runner import Runner
 
     r, shown, _ = _runner_stub([
         {"type": "final", "id": 1, "text": "Hello", "speakers": ["Jonas"]},
@@ -1570,7 +1570,7 @@ def test_recent_lines_are_kept_in_memory_and_follow_growing_lines():
 
 # ================================================================ gaming features
 def test_game_mode_waits_before_switching_both_ways():
-    from dolmetscher.gaming import GameMode
+    from quicktalk.gaming import GameMode
 
     g = GameMode(enter_after=6, leave_after=20)
     assert g.update(True, 0) is None and not g.active          # alt-tab into a game: not yet
@@ -1581,19 +1581,19 @@ def test_game_mode_waits_before_switching_both_ways():
 
 
 def test_what_counts_as_a_game():
-    from dolmetscher.gaming import looks_like_game
+    from quicktalk.gaming import looks_like_game
 
     assert looks_like_game("valorant-win64-shipping.exe", "UnrealWindow", True)
     assert not looks_like_game("valorant-win64-shipping.exe", "UnrealWindow", False)   # windowed, not listed
     assert looks_like_game("league of legends.exe", "RiotWindowClass", False, extra=["League of Legends.exe"])
     assert not looks_like_game("explorer.exe", "Progman", True)                         # the desktop
     assert not looks_like_game("chrome.exe", "Chrome_WidgetWin_1", True)                # fullscreen video
-    assert not looks_like_game("dolmetscher.exe", "TkTopLevel", True)
+    assert not looks_like_game("quicktalk.exe", "TkTopLevel", True)
 
 
 def test_word_fixes():
-    from dolmetscher.config import parse_fixes
-    from dolmetscher.pipeline import apply_fixes
+    from quicktalk.config import parse_fixes
+    from quicktalk.pipeline import apply_fixes
 
     fixes = parse_fixes("change water = switch sides\nwater=Wasser\n\nno equals sign here\n = nothing\n")
     assert fixes == {"change water": "switch sides", "water": "Wasser"}
@@ -1646,7 +1646,7 @@ class _FakeCT2:
 def _fake_transcriber(device="cuda", name="medium"):
     import types
 
-    from dolmetscher.stt import Transcriber
+    from quicktalk.stt import Transcriber
 
     t = object.__new__(Transcriber)
     t.device, t.model_name, t.compute_type, t.cpu_threads = device, name, "int8_float16", 4
@@ -1682,7 +1682,7 @@ def test_game_mode_switch_keeps_only_one_model_on_the_gpu():
 def test_engine_frees_gpu_when_you_leave_the_voice_channel():
     import types
 
-    import dolmetscher.app as appmod
+    import quicktalk.app as appmod
 
     eng = appmod.Engine(cfg_with(gaming={"auto_game_mode": False}), queue.Queue())
     eng.stt = _fake_transcriber()
@@ -1713,8 +1713,8 @@ def test_engine_frees_gpu_when_you_leave_the_voice_channel():
 def test_mute_last_speaker_and_undo():
     import types
 
-    from dolmetscher.profiles import FriendProfiles
-    from dolmetscher.runner import Runner
+    from quicktalk.profiles import FriendProfiles
+    from quicktalk.runner import Runner
 
     r, shown, _ = _runner_stub([{"type": "final", "id": 1, "text": "hi", "speakers": ["Jonas"],
                                  "speaker_ids": ["100000000000000002"]}])
@@ -1750,7 +1750,7 @@ def test_gpu_download_is_checked_and_only_dlls_are_unpacked(tmp_path):
     import hashlib
     import io
 
-    from dolmetscher import gpu_install
+    from quicktalk import gpu_install
 
     data = _wheel(tmp_path, {"nvidia/cublas/bin/cublas64_12.dll": b"dll", "nvidia/cublas/include/x.h": b"h",
                              "nvidia/cublas/bin/../../../evil.dll": b"no", "../outside.dll": b"no"})
@@ -1776,19 +1776,19 @@ def test_gpu_download_is_checked_and_only_dlls_are_unpacked(tmp_path):
     assert not any(p.suffix == ".dll" for p in folder2.iterdir())   # nothing used
 
 
-def test_uninstall_only_deletes_a_dolmetscher_folder(tmp_path):
-    from dolmetscher.uninstall import looks_like_dolmetscher
+def test_uninstall_only_deletes_a_quicktalk_folder(tmp_path):
+    from quicktalk.uninstall import looks_like_quicktalk
 
-    assert not looks_like_dolmetscher(tmp_path)
-    (tmp_path / "Dolmetscher.exe").write_bytes(b"")
-    assert looks_like_dolmetscher(tmp_path)
-    assert not looks_like_dolmetscher(Path(tmp_path.anchor))
+    assert not looks_like_quicktalk(tmp_path)
+    (tmp_path / "QuickTalk.exe").write_bytes(b"")
+    assert looks_like_quicktalk(tmp_path)
+    assert not looks_like_quicktalk(Path(tmp_path.anchor))
 
 
 def test_default_config_is_already_up_to_date(tmp_path):
     import shutil
 
-    from dolmetscher.config import CONFIG_VERSION, migrate_config
+    from quicktalk.config import CONFIG_VERSION, migrate_config
 
     p = tmp_path / "config.toml"
     shutil.copyfile(Path(__file__).resolve().parent.parent / "config.default.toml", p)
@@ -1816,10 +1816,10 @@ class _Resp:
 def _release(version, zip_bytes=b"", sha=None, url_base=None, prerelease=False):
     import hashlib
 
-    from dolmetscher.updater import DOWNLOADS
+    from quicktalk.updater import DOWNLOADS
 
     base = url_base or DOWNLOADS + f"v{version}/"
-    name = f"Dolmetscher-{version}-windows.zip"
+    name = f"QuickTalk-{version}-windows.zip"
     rel = {"tag_name": f"v{version}", "prerelease": prerelease, "body": "notes", "html_url": "https://github.com/x",
            "assets": [{"name": name, "size": len(zip_bytes), "browser_download_url": base + name},
                       {"name": name + ".sha256", "size": 64, "browser_download_url": base + name + ".sha256"}]}
@@ -1838,7 +1838,7 @@ def _opener(rel, files):
 
 
 def test_update_check_compares_versions():
-    from dolmetscher.updater import check, parse_version
+    from quicktalk.updater import check, parse_version
 
     assert parse_version("v0.10.0") > parse_version("0.9.9") and parse_version("0.5.0") == (0, 5, 0)
     rel, files = _release("0.6.0", b"zip")
@@ -1853,19 +1853,19 @@ def test_update_download_is_verified_and_safe(tmp_path):
     import io
     import zipfile
 
-    from dolmetscher.updater import UpdateError, download
+    from quicktalk.updater import UpdateError, download
 
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as z:
-        z.writestr("Dolmetscher/Dolmetscher.exe", b"exe")
-        z.writestr("Dolmetscher/_internal/lib.dll", b"lib")
+        z.writestr("QuickTalk/QuickTalk.exe", b"exe")
+        z.writestr("QuickTalk/_internal/lib.dll", b"lib")
     good = buf.getvalue()
     rel, files = _release("0.6.0", good)
-    from dolmetscher.updater import check
+    from quicktalk.updater import check
 
     info = check("0.5.0", opener=_opener(rel, files))
     new = download(info, opener=_opener(rel, files), folder=tmp_path / "u1")
-    assert (new / "Dolmetscher.exe").read_bytes() == b"exe"
+    assert (new / "QuickTalk.exe").read_bytes() == b"exe"
 
     rel, files = _release("0.6.0", good, sha="0" * 64)                          # tampered
     with pytest.raises(UpdateError):
@@ -1882,3 +1882,13 @@ def test_update_download_is_verified_and_safe(tmp_path):
     rel, files = _release("0.6.0", good, url_base="https://evil.example/")      # not this repo's download
     with pytest.raises(UpdateError):
         download(check("0.5.0", opener=_opener(rel, files)), opener=_opener(rel, files), folder=tmp_path / "u4")
+
+
+def test_login_saved_under_the_old_name_is_kept(tmp_path, monkeypatch):
+    from quicktalk.discord_rpc import data_dir
+
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    (tmp_path / "Dolmetscher").mkdir()
+    (tmp_path / "Dolmetscher" / "discord_token.bin").write_bytes(b"x")
+    assert data_dir() == tmp_path / "QuickTalk"
+    assert (tmp_path / "QuickTalk" / "discord_token.bin").read_bytes() == b"x"

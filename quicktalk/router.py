@@ -37,7 +37,7 @@ def find_device(name_hint, kind: str):
         if d[key] > 0 and name_hint.lower() in d["name"].lower()
     ]
     if not matches:
-        raise RuntimeError(f"No {kind} device matching {name_hint!r}. Run: python -m dolmetscher devices")
+        raise RuntimeError(f"No {kind} device matching {name_hint!r}. Run: python -m quicktalk devices")
 
     def rank(item):
         api = hostapis[item[1]["hostapi"]]["name"]

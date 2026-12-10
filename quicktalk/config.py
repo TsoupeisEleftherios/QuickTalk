@@ -253,7 +253,7 @@ def _toml_key(k: str) -> str:
 
 
 def dumps(cfg: dict) -> str:
-    lines = ["# Dolmetscher settings. Written by the settings window, safe to edit by hand.", ""]
+    lines = ["# QuickTalk settings. Written by the settings window, safe to edit by hand.", ""]
     for section, values in cfg.items():
         lines.append(f"[{section}]")
         for k, v in values.items():

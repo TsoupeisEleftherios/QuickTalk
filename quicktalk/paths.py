@@ -1,6 +1,6 @@
-"""Where things are, for both the packaged app (Dolmetscher.exe) and running from source.
+"""Where things are, for both the packaged app (QuickTalk.exe) and running from source.
 
-Everything Dolmetscher keeps lives next to the program, so deleting the folder
+Everything QuickTalk keeps lives next to the program, so deleting the folder
 removes it all: config.toml, profiles\\, models\\, gpu\\, logs\\.
 """
 
@@ -13,7 +13,7 @@ FROZEN = bool(getattr(sys, "frozen", False))
 
 
 def app_dir() -> Path:
-    """The Dolmetscher folder (where Dolmetscher.exe is, or the project folder from source)."""
+    """The QuickTalk folder (where QuickTalk.exe is, or the project folder from source)."""
     if FROZEN:
         return Path(sys.executable).resolve().parent
     return Path(__file__).resolve().parent.parent

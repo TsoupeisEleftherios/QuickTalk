@@ -1,6 +1,6 @@
-# Third-party software in Dolmetscher.exe
+# Third-party software in QuickTalk.exe
 
-Dolmetscher itself is MIT licensed (see LICENSE). The packaged app includes these projects,
+QuickTalk itself is MIT licensed (see LICENSE). The packaged app includes these projects,
 each under its own license:
 
 | Project | License |

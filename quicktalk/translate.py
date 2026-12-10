@@ -94,7 +94,7 @@ class LocalTranslator(Translator):
             return [(src, tgt)]
         if src != "en" and tgt != "en" and self.has_pair(src, "en") and self.has_pair("en", tgt):
             return [(src, "en"), ("en", tgt)]
-        raise RuntimeError(f"No offline model for {src}->{tgt}. Run: python -m dolmetscher setup")
+        raise RuntimeError(f"No offline model for {src}->{tgt}. Run: python -m quicktalk setup")
 
     def _get(self, src: str, tgt: str) -> _Pair:
         key = (src, tgt)

@@ -4,7 +4,7 @@ faster-whisper needs NVIDIA's cuBLAS 12 and cuDNN 9 DLLs, which Windows doesn't
 ship. NVIDIA publishes them on PyPI as wheel files. We download exactly these
 files over HTTPS, check every byte against the SHA-256 written below (a changed
 or broken file is refused), and unpack only their DLLs into the gpu\\ folder next
-to Dolmetscher. Nothing is installed into Windows, no admin rights, no drivers.
+to QuickTalk. Nothing is installed into Windows, no admin rights, no drivers.
 Deleting the gpu\\ folder removes it again.
 """
 

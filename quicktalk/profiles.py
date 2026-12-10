@@ -1,6 +1,6 @@
 """Remembered friends, by Discord user ID.
 
-Saved in the Dolmetscher folder (profiles/friends.json), so uninstalling removes it.
+Saved in the QuickTalk folder (profiles/friends.json), so uninstalling removes it.
 Holds only what you choose for each friend: their Discord ID and name, a color,
 a language, a short name, and whether to hide their subtitles. Never anything
 anyone said.

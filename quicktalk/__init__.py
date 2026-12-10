@@ -1,4 +1,4 @@
-"""Dolmetscher: live, private voice chat translation for Discord and games."""
+"""QuickTalk: live, private voice chat translation for Discord and games."""
 
 __version__ = "0.5.0"
 

@@ -18,4 +18,4 @@ __pycache__/
 build/
 dist/
 *.spec.bak
-packaging/dolmetscher.ico
+packaging/quicktalk.ico

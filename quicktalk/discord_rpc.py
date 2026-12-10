@@ -39,7 +39,7 @@ class AuthError(Exception):
 
 
 # The only commands this client will ever send. All of them only read or log in:
-# Dolmetscher can't change your Discord settings, voice, messages or anything else.
+# QuickTalk can't change your Discord settings, voice, messages or anything else.
 ALLOWED_COMMANDS = {"AUTHORIZE", "AUTHENTICATE", "SUBSCRIBE", "UNSUBSCRIBE", "GET_SELECTED_VOICE_CHANNEL", "GET_CHANNEL"}
 
 PORTAL = "discord.com/developers/applications"
@@ -157,8 +157,15 @@ def open_transport(paths: list[str] | None = None):
 # ------------------------------------------------------------------ token storage
 
 def data_dir() -> Path:
-    """%APPDATA%\\Dolmetscher: the only place outside the program folder we write to."""
-    return Path(os.environ.get("APPDATA") or Path.home() / ".config") / "Dolmetscher"
+    """%APPDATA%\\QuickTalk: the only place outside the program folder we write to."""
+    base = Path(os.environ.get("APPDATA") or Path.home() / ".config")
+    new, old = base / "QuickTalk", base / "Dolmetscher"
+    if not new.exists() and old.is_dir():
+        try:  # the app was called Dolmetscher before: keep the saved login
+            old.rename(new)
+        except OSError:
+            return old
+    return new
 
 
 class TokenStore:
@@ -185,7 +192,7 @@ class TokenStore:
         blob_in, blob_out = BLOB(len(data), buf), BLOB()
         fn = ctypes.windll.crypt32.CryptProtectData if encrypt else ctypes.windll.crypt32.CryptUnprotectData
         if encrypt:
-            ok = fn(ctypes.byref(blob_in), "Dolmetscher", None, None, None, 0, ctypes.byref(blob_out))
+            ok = fn(ctypes.byref(blob_in), "QuickTalk", None, None, None, 0, ctypes.byref(blob_out))
         else:
             ok = fn(ctypes.byref(blob_in), None, None, None, None, 0, ctypes.byref(blob_out))
         if not ok:
@@ -247,7 +254,7 @@ def has_client_secret(cfg) -> bool:
 def _oauth_post(form: dict) -> dict:
     req = urllib.request.Request(TOKEN_URL, data=urllib.parse.urlencode(form).encode(), method="POST")
     req.add_header("Content-Type", "application/x-www-form-urlencoded")
-    req.add_header("User-Agent", "Dolmetscher (local voice translator)")
+    req.add_header("User-Agent", "QuickTalk (local voice translator)")
     try:
         with urllib.request.urlopen(req, timeout=20) as resp:
             tok = json.loads(resp.read())
@@ -268,7 +275,7 @@ def revoke_tokens(client_id: str, client_secret: str, token: dict, post=None) ->
     def _post(form):
         req = urllib.request.Request(TOKEN_URL + "/revoke", data=urllib.parse.urlencode(form).encode(), method="POST")
         req.add_header("Content-Type", "application/x-www-form-urlencoded")
-        req.add_header("User-Agent", "Dolmetscher (local voice translator)")
+        req.add_header("User-Agent", "QuickTalk (local voice translator)")
         with urllib.request.urlopen(req, timeout=20) as resp:
             return resp.status
 
@@ -365,7 +372,7 @@ class DiscordVoiceWatcher(threading.Thread):
 
     def _request(self, cmd: str, args: dict | None = None, evt: str | None = None, timeout: float = 10) -> dict:
         if cmd not in ALLOWED_COMMANDS:
-            raise PermissionError(f"Dolmetscher never sends {cmd} to Discord")
+            raise PermissionError(f"QuickTalk never sends {cmd} to Discord")
         nonce = str(uuid.uuid4())
         payload = {"cmd": cmd, "args": args or {}, "nonce": nonce}
         if evt:

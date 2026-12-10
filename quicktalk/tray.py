@@ -59,9 +59,9 @@ class Tray:
             Item("Set up Discord names", act({"type": "open_settings", "tab": "discord"}),
                  visible=lambda item: self._discord_needs_setup()),
             Menu.SEPARATOR,
-            Item("Quit Dolmetscher", lambda icon, item: self.quit()),
+            Item("Quit QuickTalk", lambda icon, item: self.quit()),
         )
-        self.icon = pystray.Icon("Dolmetscher", self._img_on, "Dolmetscher", self.menu)
+        self.icon = pystray.Icon("QuickTalk", self._img_on, "QuickTalk", self.menu)
 
     def _update_version(self) -> str:
         info = getattr(self.runner, "update_info", None)
@@ -96,7 +96,7 @@ class Tray:
             visible = self.runner.overlay.visible
             self.icon.icon = self._img_on if (visible and not getattr(self.runner, "paused", False)) else self._img_off
             paused = bool(getattr(self.runner, "paused", False))
-            title = "Dolmetscher - " + self.status_line() + (" - paused" if paused else "") + ("" if visible else " - hidden")
+            title = "QuickTalk - " + self.status_line() + (" - paused" if paused else "") + ("" if visible else " - hidden")
             self.icon.title = title[:127]  # Windows tooltip limit
             self.icon.update_menu()
         except Exception as exc:
@@ -108,10 +108,10 @@ class Tray:
         except Exception:
             pass
 
-    quit_grace = 4.0  # seconds Dolmetscher gets to close normally
+    quit_grace = 4.0  # seconds QuickTalk gets to close normally
 
     def quit(self) -> None:
-        """Ask Dolmetscher to close normally. If it hasn't closed 4 seconds later
+        """Ask QuickTalk to close normally. If it hasn't closed 4 seconds later
         (something is stuck), close it anyway, so Quit always works."""
         import threading
 
@@ -123,7 +123,7 @@ class Tray:
     def _force_exit(self) -> None:
         import os
 
-        log.warning("Dolmetscher did not close by itself, closing it now")
+        log.warning("QuickTalk did not close by itself, closing it now")
         for part in (getattr(self.runner, "hotkeys", None), self):
             try:
                 part.stop()
