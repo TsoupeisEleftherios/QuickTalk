@@ -66,6 +66,7 @@ class LanguagePicker:
         self.overrides = {k.lower(): v for k, v in dict(cfg.friends).items() if v and v != "auto"}
         self._history: dict[str, list[str]] = defaultdict(list)
         self._count: dict[str, int] = defaultdict(int)
+        self.last: str | None = None  # the language heard most recently (talk-back answers in it)
 
     def fixed(self) -> str | None:
         if len(self.allowed) == 1 and not self.auto_any:
@@ -98,6 +99,7 @@ class LanguagePicker:
         lang, prob = stt.detect(audio, None if self.auto_any else self.allowed)
         if prob >= 0.5 or not self._history.get(key):
             self._history[key] = (self._history[key] + [lang])[-4:]
+        self.last = lang
         return lang
 
 

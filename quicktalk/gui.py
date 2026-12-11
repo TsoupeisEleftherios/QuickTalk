@@ -12,11 +12,15 @@ Opened from the tray it runs inside QuickTalk (live status, applies at once).
 from __future__ import annotations
 
 import copy
+import logging
+import threading
 import time
 import tkinter as tk
 import webbrowser
+from pathlib import Path
 from tkinter import messagebox, ttk
 
+from . import SPONSOR_URL
 from . import languages as L
 from .config import DEFAULTS, load_config_safe, parse_fixes, save_config
 from .discord_rpc import TokenStore, forget_discord, has_client_secret, set_client_secret
@@ -24,6 +28,7 @@ from .profiles import PALETTE
 
 BG, PANEL, FG, MUTED, ACCENT = "#15171c", "#1d2027", "#E8E8E8", "#9AA0A6", "#5865F2"
 OK, BAD, WAIT = "#57F287", "#FF7B7B", "#FFC266"
+log = logging.getLogger(__name__)
 PORTAL = "https://discord.com/developers/applications"
 REDIRECT = "http://localhost"
 
@@ -46,6 +51,14 @@ HOTKEYS = [("toggle", "Show / hide subtitles"), ("pause", "Pause / resume transl
            ("replay", "Show the last lines again"), ("mute_last", "Mute whoever spoke last"), ("unmute_all", "Undo hotkey mutes"),
            ("text_bigger", "Subtitles bigger"), ("text_smaller", "Subtitles smaller"),
            ("names_bigger", "Names bigger"), ("names_smaller", "Names smaller"), ("quit", "Quit QuickTalk")]
+PROCESSING = {
+    "auto": "Automatic: best for this PC (recommended)",
+    "gpu": "NVIDIA graphics card only (fastest)",
+    "split": "Split: NVIDIA card listens, processor writes (lightest on the GPU)",
+    "dml": "AMD / Intel graphics card (experimental)",
+    "cpu": "Processor only (no graphics card use)",
+}
+THEIR_LANGUAGE = "My friends' language (from Basics)"
 POSITIONS = {"bottom": "Bottom middle", "top": "Top middle", "bottom-left": "Bottom left", "bottom-right": "Bottom right",
              "top-left": "Top left", "top-right": "Top right"}
 NONE = "None"
@@ -181,8 +194,10 @@ class App:
         holder.grid_rowconfigure(0, weight=1)
         holder.grid_columnconfigure(0, weight=1)
         self.tabs, self.tab_buttons, self.current_tab = {}, {}, None
-        for key, title in (("basics", "Basics"), ("discord", "Discord names"), ("friends", "Friends"), ("advanced", "Advanced")):
+        for key, title in (("basics", "Basics"), ("discord", "Discord names"), ("friends", "Friends"),
+                           ("profiles", "Profiles"), ("advanced", "Advanced")):
             outer, inner = scrollable(holder)
+            outer.fit_state["visible"] = lambda k=key: self.current_tab in (None, k)
             outer.grid(row=0, column=0, sticky="nsew")
             self.tabs[key] = (outer, inner)
             btn = ttk.Button(bar, text=title, command=lambda k=key: self.select_tab(k))
@@ -191,6 +206,7 @@ class App:
         self._build_basics(self.tabs["basics"][1])
         self._build_discord(self.tabs["discord"][1])
         self._build_friends(self.tabs["friends"][1])
+        self._build_profiles(self.tabs["profiles"][1])
         self._build_advanced(self.tabs["advanced"][1])
 
     def select_tab(self, key: str):
@@ -198,6 +214,7 @@ class App:
             return
         self.current_tab = key
         self.tabs[key][0].tkraise()
+        self.tabs[key][0].refit()  # it may have missed a resize while hidden
         for k, b in self.tab_buttons.items():
             b.configure(style="Accent.TButton" if k == key else "TButton")
 
@@ -222,6 +239,11 @@ class App:
         self.var_names = tk.BooleanVar()
         ttk.Checkbutton(p, text="Show who is talking (Discord names, set up once on the Discord names tab)",
                         variable=self.var_names).pack(anchor="w", pady=4)
+        test_row = ttk.Frame(p)
+        test_row.pack(fill="x", pady=(2, 6))
+        ttk.Button(test_row, text="Show test subtitles", command=self._sample).pack(side="left")
+        ttk.Label(test_row, text="  Saves first, then shows 3 sample lines for a few seconds.",
+                  style="Muted.TLabel").pack(side="left")
         ttk.Label(p, text="Sizes also change while you play: Ctrl+Alt+PageUp / PageDown (subtitles), "
                           "Ctrl+Alt+Home / End (names). Ctrl+Alt+H hides them, Ctrl+Alt+P pauses translating.",
                   style="Muted.TLabel", wraplength=680).pack(anchor="w")
@@ -229,6 +251,9 @@ class App:
         ttk.Label(p, text="Speed and accuracy", style="Big.TLabel").pack(anchor="w", pady=(16, 2))
         self.lbl_speed = ttk.Label(p, text="", style="Stat.TLabel", wraplength=680, justify="left")
         self.lbl_speed.pack(anchor="w", pady=(0, 6))
+        self.cb_processing = self._row(p, "Runs on", lambda f: ttk.Combobox(f, values=list(PROCESSING.values()), state="readonly"),
+                                       "Split: the graphics card only listens (one short burst per sentence) and the "
+                                       "processor writes the text on 2 cores. Lightest on the GPU, nearly as fast.")
         self.cb_quality = self._row(p, "Quality", lambda f: ttk.Combobox(f, values=list(QUALITY.values()), state="readonly"),
                                     "Game stutters? Pick Light. Misheard words? Pick Maximum, or add names and game "
                                     "words on the Advanced tab.")
@@ -255,13 +280,44 @@ class App:
         if ok:
             self.lbl_gpu.configure(text="✓ NVIDIA GPU support is working.")
         elif why == "no NVIDIA GPU" or why.startswith("CUDA not available"):
-            self.lbl_gpu.configure(text="No NVIDIA graphics card found: QuickTalk runs on the CPU (Light quality).")
+            self.lbl_gpu.configure(text="No NVIDIA graphics card found. Looking for AMD / Intel...")
+            self._other_gpu = None
+
+            def look():
+                from . import dml
+
+                try:
+                    cards = [c for c in dml.graphics_cards() if c[1] in ("AMD", "Intel")]
+                    self._other_gpu = (cards, dml.available(), dml.auto_card())
+                except Exception:
+                    self._other_gpu = ([], False, None)
+
+            threading.Thread(target=look, daemon=True, name="gpu-look").start()
+            self.root.after(300, self._other_gpu_show)
         elif gpu_install.installed():
             self.lbl_gpu.configure(text="GPU support is installed. Quit and start QuickTalk again to use it.")
         else:
             self.lbl_gpu.configure(text="NVIDIA graphics card found. GPU support makes subtitles several times faster "
                                         "(one download of about 1.3 GB from NVIDIA's files on pypi.org, checked before use).")
             self.btn_gpu.pack(side="right")
+
+    def _other_gpu_show(self):
+        if self._other_gpu is None:
+            self.root.after(300, self._other_gpu_show)
+            return
+        cards, has_dml, auto = self._other_gpu
+        if auto:
+            text = (f"✓ {auto} found. On Automatic QuickTalk uses it through DirectML (experimental). "
+                    "Pick 'Processor only' if games stutter.")
+        elif cards and has_dml:
+            text = (f"{cards[0][0]} found. Pick 'AMD / Intel graphics card' in Runs on to try it (experimental), "
+                    "otherwise QuickTalk uses the processor.")
+        elif cards:
+            text = (f"{cards[0][0]} found, but this copy has no DirectML (QuickTalk.exe has it, from source: "
+                    "pip install onnxruntime-directml). QuickTalk uses the processor.")
+        else:
+            text = "No supported graphics card found: QuickTalk runs on the processor (Light quality)."
+        self.lbl_gpu.configure(text=text)
 
     def _gpu_install(self):
         import queue as q
@@ -333,6 +389,17 @@ class App:
                 self.btn_gpu.pack(side="right")
 
         self.root.after(250, poll)
+
+    def _toggle_autostart(self):
+        from . import autostart
+
+        try:
+            autostart.set_enabled(self.var_autostart.get())
+            self._set_status("QuickTalk starts with Windows." if self.var_autostart.get()
+                             else "QuickTalk no longer starts with Windows.", OK)
+        except Exception as exc:
+            self.var_autostart.set(autostart.is_enabled())
+            self._set_status(f"Couldn't change that: {exc}", BAD)
 
     # ------------------------------------------------------------ updates
     def _show_update(self, info):
@@ -767,6 +834,290 @@ class App:
         self._set_status("Click Save to keep this choice.", WAIT)
 
     # ------------------------------------------------------------ Advanced
+    # ------------------------------------------------------------ Profiles
+    def _build_profiles(self, p):
+        from .game_profiles import GameProfiles
+        from .profiles import profiles_path
+
+        self.gprofiles = self.live.game_profiles if self.live else GameProfiles(
+            profiles_path(self.config_path).parent / "game_profiles.json")
+        ttk.Label(p, text="Profiles", style="Big.TLabel").pack(anchor="w", pady=(0, 2))
+        ttk.Label(p, style="Muted.TLabel", wraplength=690, justify="left", text=(
+            "A profile is your setup for one game: where the subtitles are, their sizes and colors, each friend's "
+            "color, the languages, the quality, words to recognise and word fixes. Load one by hand (here or in "
+            "the tray menu), or add the game below and QuickTalk loads it by itself when that game is in front, "
+            "and goes back to your previous profile when the game closes.")).pack(anchor="w")
+
+        body = ttk.Frame(p)
+        body.pack(fill="x", pady=(10, 0))
+        left = ttk.Frame(body)
+        left.pack(side="left", fill="y")
+        self.lst_profiles = tk.Listbox(left, height=9, width=30, activestyle="none", exportselection=False,
+                                       bg="#2b2b2b", fg=FG, selectbackground=ACCENT, selectforeground="#ffffff",
+                                       highlightthickness=0, relief="flat", font=("Segoe UI", 11))
+        self.lst_profiles.pack(fill="y")
+        self.lst_profiles.bind("<<ListboxSelect>>", lambda e: self._profile_selected())
+        self.lst_profiles.bind("<Double-Button-1>", lambda e: self._profile_load())
+
+        right = ttk.Frame(body, padding=(14, 0, 0, 0))
+        right.pack(side="left", fill="both", expand=True)
+        for text, cmd, style in (
+            ("New from my current settings", self._profile_new, "Accent.TButton"),
+            ("Load", self._profile_load, "TButton"),
+            ("Save my current settings into it", self._profile_update, "TButton"),
+            ("Rename", self._profile_rename, "TButton"),
+            ("Duplicate", self._profile_duplicate, "TButton"),
+            ("Delete", self._profile_delete, "TButton"),
+            ("Export to a file...", self._profile_export, "TButton"),
+            ("Import from a file...", self._profile_import, "TButton"),
+        ):
+            ttk.Button(right, text=text, style=style, command=cmd).pack(fill="x", pady=2)
+
+        ttk.Label(p, text="Load it by itself for these games", style="H.TLabel").pack(anchor="w", pady=(14, 2))
+        games_row = ttk.Frame(p)
+        games_row.pack(fill="x")
+        self.ent_pgames = ttk.Entry(games_row)
+        self.ent_pgames.pack(side="left", fill="x", expand=True)
+        ttk.Button(games_row, text="Save games", command=self._profile_games).pack(side="left", padx=(6, 0))
+        self.btn_lastgame = ttk.Button(games_row, text="Add the game I just played", command=self._profile_add_last)
+        self.btn_lastgame.pack(side="left", padx=(6, 0))
+        ttk.Label(p, style="Muted.TLabel", wraplength=690, justify="left", text=(
+            "Program names, comma separated, for example Wardogs.exe. Easiest: start the game, come back "
+            "here and click \"Add the game I just played\".")).pack(anchor="w", pady=(2, 0))
+        self.lbl_pinfo = ttk.Label(p, text="", style="Muted.TLabel", wraplength=690, justify="left")
+        self.lbl_pinfo.pack(anchor="w", pady=(10, 0))
+        self.drop_zone = tk.Label(p, text="Drop profile files (.json) here to add them as new profiles",
+                                  bg="#232323", fg=MUTED, font=("Segoe UI", 10), pady=16, relief="flat",
+                                  highlightthickness=1, highlightbackground="#3a3a3a")
+        self.drop_zone.pack(fill="x", pady=(14, 0))
+        self._enable_drop([self.drop_zone, self.lst_profiles, self.tabs["profiles"][0]])
+        self._profiles_refresh()
+
+    def _enable_drop(self, widgets):
+        """Drag and drop of exported profile files. Each one becomes a new profile, existing
+        ones are never overwritten (a name that's taken gets "(2)")."""
+        try:
+            from tkinterdnd2 import DND_FILES, TkinterDnD
+
+            TkinterDnD._require(self.root._root())
+            for w in widgets:
+                w.drop_target_register(DND_FILES)
+                w.dnd_bind("<<Drop>>", self._on_drop)
+                w.dnd_bind("<<DropEnter>>", lambda e: (self.drop_zone.configure(fg=FG, highlightbackground=ACCENT), e.action)[1])
+                w.dnd_bind("<<DropLeave>>", lambda e: (self.drop_zone.configure(fg=MUTED, highlightbackground="#3a3a3a"), e.action)[1])
+        except Exception as exc:  # drag and drop isn't available: the Import button still is
+            log.info("drag and drop unavailable: %s", exc)
+            self.drop_zone.configure(text="Use \"Import from a file...\" to add profile files")
+
+    def _on_drop(self, event):
+        self.drop_zone.configure(fg=MUTED, highlightbackground="#3a3a3a")
+        try:
+            paths = self.root.tk.splitlist(event.data)
+        except Exception:
+            paths = [event.data]
+        self.import_profile_files(paths)
+        return getattr(event, "action", "copy")
+
+    def import_profile_files(self, paths) -> list[str]:
+        added, problems = [], []
+        for path in paths[:20]:
+            if not str(path).lower().endswith(".json"):
+                problems.append(f"{Path(path).name}: not a profile file")
+                continue
+            try:
+                added.append(self.gprofiles.import_file(path, self.profiles))
+            except Exception as exc:
+                problems.append(f"{Path(path).name}: {exc}")
+        if added:
+            self._profiles_refresh(select=added[-1])
+        if added and not problems:
+            self._set_status(f"Added {', '.join(added)} as new profile{'s' if len(added) > 1 else ''}. Click Load to use it.", OK)
+        elif problems:
+            self._set_status(("Added " + ", ".join(added) + ". " if added else "") + "Not added: " + "; ".join(problems), BAD)
+        return added
+
+    def _profile_current(self) -> str | None:
+        sel = self.lst_profiles.curselection()
+        if not sel:
+            return None
+        return self.lst_profiles.get(sel[0]).replace("  (active)", "")
+
+    def _profiles_refresh(self, select: str | None = None):
+        if self.live and getattr(self.live, "tray", None):
+            self.live.tray.refresh()  # the tray's Profile menu lists them too
+        select = select or self._profile_current() or self.gprofiles.active
+        self.lst_profiles.delete(0, "end")
+        names = self.gprofiles.names()
+        for n in names:
+            self.lst_profiles.insert("end", n + ("  (active)" if n == self.gprofiles.active else ""))
+        if select in names:
+            i = names.index(select)
+            self.lst_profiles.selection_set(i)
+            self.lst_profiles.see(i)
+        self._profile_selected()
+
+    def _profile_selected(self):
+        name = self._profile_current()
+        p = self.gprofiles.get(name) if name else None
+        _set_entry(self.ent_pgames, ", ".join(p["games"]) if p else "")
+        last = getattr(getattr(self.live, "autoswitch", None), "last_game", None) if self.live else None
+        self.btn_lastgame.configure(text=f"Add {last}" if last else "Add the game I just played")
+        if not self.gprofiles.names():
+            self.lbl_pinfo.configure(text="No profiles yet. Set things up the way you like them for a game, "
+                                          "then click \"New from my current settings\".")
+        elif p:
+            s = p["settings"]
+            o, lang = s.get("overlay", {}), s.get("languages", {})
+            self.lbl_pinfo.configure(text=(
+                f"{name}: subtitles {POSITIONS.get(o.get('position', 'bottom'), '').lower()}, size "
+                f"{o.get('text_size', '?')}, {len(p['friend_colors'])} friend colors, "
+                f"{len(s.get('fixes', {}))} word fix{'es' if len(s.get('fixes', {})) != 1 else ''}, friends speak {', '.join(lang.get('friends', [])) or '?'}."))
+        else:
+            self.lbl_pinfo.configure(text="Pick a profile on the left.")
+
+    def _need_profile(self) -> str | None:
+        name = self._profile_current()
+        if not name:
+            self._set_status("Pick a profile on the left first.", BAD)
+        return name
+
+    def _profile_new(self):
+        from tkinter import simpledialog
+
+        if not self.save(quiet=True):
+            return
+        name = simpledialog.askstring("New profile", "Name (for example the game):", parent=self.root)
+        if not name:
+            return
+        try:
+            name = self.gprofiles.create(name, self.cfg, self.profiles)
+        except ValueError as exc:
+            self._set_status(str(exc), BAD)
+            return
+        self.gprofiles.active = name
+        self.gprofiles.save()
+        self._profiles_refresh(select=name)
+        self._set_status(f"Profile '{name}' made from your current settings.", OK)
+
+    def _profile_load(self):
+        name = self._need_profile()
+        if not name:
+            return
+        if self.live:
+            self.live.load_profile(name, "loaded in Settings")
+        else:
+            try:
+                self.gprofiles.apply(name, self.config_path, self.profiles)
+            except Exception as exc:
+                self._set_status(f"Couldn't load it: {exc}", BAD)
+                return
+            self.reload_from_disk()
+        self._profiles_refresh(select=name)
+        self._set_status(f"Profile '{name}' loaded.", OK)
+
+    def _profile_update(self):
+        name = self._need_profile()
+        if not name or not self.save(quiet=True):
+            return
+        if not messagebox.askyesno("Profiles", f"Replace what '{name}' keeps with your current settings?",
+                                   parent=self.root):
+            return
+        self.gprofiles.update(name, self.cfg, self.profiles)
+        self._profiles_refresh(select=name)
+        self._set_status(f"Saved your current settings into '{name}'.", OK)
+
+    def _profile_rename(self):
+        from tkinter import simpledialog
+
+        name = self._need_profile()
+        if not name:
+            return
+        new = simpledialog.askstring("Rename profile", "New name:", initialvalue=name, parent=self.root)
+        if not new or new == name:
+            return
+        try:
+            new = self.gprofiles.rename(name, new)
+        except ValueError as exc:
+            self._set_status(str(exc), BAD)
+            return
+        self._profiles_refresh(select=new)
+        if self.live and self.live.tray:
+            self.live.tray.refresh()
+
+    def _profile_duplicate(self):
+        name = self._need_profile()
+        if name:
+            self._profiles_refresh(select=self.gprofiles.duplicate(name))
+
+    def _profile_delete(self):
+        name = self._need_profile()
+        if name and messagebox.askyesno("Profiles", f"Delete the profile '{name}'? Your current settings stay as they are.",
+                                        parent=self.root):
+            self.gprofiles.delete(name)
+            self._profiles_refresh()
+
+    def _profile_games(self):
+        name = self._need_profile()
+        if not name:
+            return
+        games = self.gprofiles.set_games(name, self.ent_pgames.get().split(","))
+        _set_entry(self.ent_pgames, ", ".join(games))
+        self._set_status(f"'{name}' loads by itself for: {', '.join(games)}." if games
+                         else f"'{name}' isn't tied to a game now.", OK)
+
+    def _profile_add_last(self):
+        name = self._need_profile()
+        last = getattr(getattr(self.live, "autoswitch", None), "last_game", None) if self.live else None
+        if not name:
+            return
+        if not last:
+            self._set_status("No game seen yet: start the game, play a moment, then come back here.", BAD)
+            return
+        current = [g.strip() for g in self.ent_pgames.get().split(",") if g.strip()]
+        _set_entry(self.ent_pgames, ", ".join(current + [last]))
+        self._profile_games()
+
+    def _profile_export(self):
+        from tkinter import filedialog
+
+        name = self._need_profile()
+        if not name:
+            return
+        path = filedialog.asksaveasfilename(parent=self.root, title="Export profile", defaultextension=".json",
+                                            initialfile=f"QuickTalk profile - {name}.json",
+                                            filetypes=[("QuickTalk profile", "*.json")])
+        if path:
+            self.gprofiles.export(name, path, self.profiles)
+            self._set_status(f"Exported '{name}'. The file has no Discord IDs or logins, safe to share.", OK)
+
+    def _profile_import(self):
+        from tkinter import filedialog
+
+        paths = filedialog.askopenfilenames(parent=self.root, title="Import profiles",
+                                            filetypes=[("QuickTalk profile", "*.json")])
+        if paths:
+            self.import_profile_files(list(paths))
+
+    def reload_from_disk(self):
+        """config.toml changed outside this window (a profile was loaded): show what's there now."""
+        self.cfg, _ = load_config_safe(self.config_path)
+        self._load_into_form(self.cfg)
+        try:
+            self._refresh_friends()
+        except Exception:
+            pass
+        if hasattr(self, "lst_profiles"):
+            self._profiles_refresh()
+
+    def _sample(self):
+        if not self.save(quiet=True):
+            return
+        if self.live:
+            self.live.ui.put({"type": "sample"})
+            self._set_status("Test subtitles are on your screen for a few seconds.", OK)
+        else:
+            self._set_status("Start QuickTalk to see test subtitles.", MUTED)
+
     def _build_advanced(self, p):
         ttk.Label(p, text="Translation", style="H.TLabel").pack(anchor="w", pady=(0, 6))
         self.cb_engine = self._row(p, "Translator", lambda f: ttk.Combobox(f, values=list(ENGINES.values()), state="readonly"))
@@ -786,6 +1137,23 @@ class App:
                                  font=("Segoe UI", 10), padx=8, pady=6, highlightthickness=0)
         self.txt_fixes.pack(fill="x", pady=(4, 0))
 
+        ttk.Label(p, text="Talk-back: say something in their language", style="H.TLabel").pack(anchor="w", pady=(14, 2))
+        ttk.Label(p, style="Muted.TLabel", wraplength=680, justify="left", text=(
+            "Press the hotkey and say something in your language. QuickTalk mutes you in Discord (only mute, "
+            "never deafen), listens to your microphone until you stop, then shows the sentence in your friends' "
+            "language plus a plain-letter version to read out (Ich heiße Lefteris / Ich heisse Lefteris), and "
+            "unmutes you so you can say it. Turning it on makes Discord ask once to allow muting.")).pack(anchor="w")
+        self.var_tb = tk.BooleanVar()
+        ttk.Checkbutton(p, text="Use talk-back", variable=self.var_tb).pack(anchor="w", pady=(4, 0))
+        lang_all = [L.label(c) for c in L.CHOICES]
+        self.ent_tb_key = self._row(p, "Talk-back hotkey", lambda f: ttk.Entry(f))
+        self.cb_tb_my = self._row(p, "I speak", lambda f: ttk.Combobox(f, values=lang_all, state="readonly"))
+        self.cb_tb_to = self._row(p, "Translate it into", lambda f: ttk.Combobox(
+            f, values=[THEIR_LANGUAGE] + [L.label(c) for c in L.CHOICES if c != "auto"], state="readonly"))
+        self.sp_tb_secs = self._row(p, "Show the line for (seconds)", lambda f: ttk.Spinbox(f, from_=3, to=120, width=6))
+        self.var_tb_mute = tk.BooleanVar()
+        ttk.Checkbutton(p, text="Mute me in Discord while I record", variable=self.var_tb_mute).pack(anchor="w")
+
         ttk.Label(p, text="Gaming", style="H.TLabel").pack(anchor="w", pady=(14, 6))
         self.var_lowprio = tk.BooleanVar()
         ttk.Checkbutton(p, text="Let my game go first (QuickTalk runs at lower priority)", variable=self.var_lowprio).pack(anchor="w")
@@ -797,6 +1165,10 @@ class App:
         self.ent_games = self._row(p, "Windowed games", lambda f: ttk.Entry(f),
                                    "Fullscreen and borderless games are found by themselves. Windowed ones: "
                                    "their .exe names, comma separated (for example League of Legends.exe).")
+        self.var_short = tk.BooleanVar()
+        ttk.Checkbutton(p, text="Short listening window: about 10 s of audio per sentence instead of 30 s "
+                                "(3 to 4x less work, unsure sentences are redone with 30 s)",
+                        variable=self.var_short).pack(anchor="w")
         self.var_park = tk.BooleanVar()
         ttk.Checkbutton(p, text="Free GPU memory when nobody talks, I'm not in a voice channel, or translating is paused",
                         variable=self.var_park).pack(anchor="w")
@@ -839,7 +1211,22 @@ class App:
         self.lbl_url.pack(side="left")
         ttk.Button(url_row, text="Open page", command=self._open_web).pack(side="right")
 
+        ttk.Label(p, text="Support QuickTalk", style="H.TLabel").pack(anchor="w", pady=(18, 2))
+        ttk.Label(p, style="Muted.TLabel", wraplength=680, justify="left", text=(
+            "QuickTalk is free and open source, and it stays that way: no ads, no account, no paid features. "
+            "If it makes your game nights better, a sponsorship on GitHub helps keep it going.")).pack(anchor="w")
+        ttk.Button(p, text="Sponsor on GitHub ♥", command=lambda: webbrowser.open(SPONSOR_URL)).pack(anchor="w", pady=(6, 0))
+
         ttk.Label(p, text="Updates", style="H.TLabel").pack(anchor="w", pady=(18, 4))
+        from . import autostart
+
+        self.var_autostart = tk.BooleanVar(value=autostart.is_enabled())
+        cb = ttk.Checkbutton(p, text="Start QuickTalk when I log in to Windows" +
+                             ("" if autostart.available() else " (only in QuickTalk.exe)"),
+                             variable=self.var_autostart, command=self._toggle_autostart)
+        cb.pack(anchor="w")
+        if not autostart.available():
+            cb.state(["disabled"])
         self.var_updates = tk.BooleanVar()
         ttk.Checkbutton(p, text="Check GitHub once a day for a new version (it asks before installing anything)",
                         variable=self.var_updates).pack(anchor="w")
@@ -883,6 +1270,8 @@ class App:
         self.cb_pos.set(POSITIONS.get(o.position, POSITIONS["bottom"]))
         self.var_names.set(c.discord.names)
         self.cb_quality.set(QUALITY.get(c.accuracy.preset, QUALITY["auto"]))
+        self.cb_processing.set(PROCESSING.get(c.accuracy.get("processing", "auto"), PROCESSING["auto"]))
+        self.var_short.set(bool(c.accuracy.get("short_window", True)))
 
         _set_entry(self.ent_cid, c.discord.client_id)
         self._check_cid()
@@ -903,6 +1292,13 @@ class App:
         self.cb_gamequality.set(QUALITY.get(g.game_quality, QUALITY["balanced"]))
         _set_entry(self.ent_games, ", ".join(g.game_processes))
         self.var_park.set(g.park_when_idle)
+        tb = c.talkback
+        self.var_tb.set(bool(tb.enabled))
+        _set_entry(self.ent_tb_key, tb.hotkey)
+        self.cb_tb_my.set(L.label(tb.my_language or "auto"))
+        self.cb_tb_to.set(THEIR_LANGUAGE if tb.to_language in ("", "auto") else L.label(tb.to_language))
+        _set_spin(self.sp_tb_secs, tb.show_seconds)
+        self.var_tb_mute.set(bool(tb.mute_discord))
         self.var_updates.set(bool(c.app.get("check_updates", True)))
         self.txt_fixes.delete("1.0", "end")
         self.txt_fixes.insert("1.0", "\n".join(f"{k} = {v}" for k, v in dict(c.fixes).items()))
@@ -937,6 +1333,8 @@ class App:
             engine = "auto"  # Whisper only translates into English: pick the right one quietly
         d["languages"].update(friends=friends, translate_to=target, engine=engine,
                               show_original=self.var_orig.get(), vocabulary=self.ent_vocab.get().strip())
+        d["accuracy"]["processing"] = next((k for k, v in PROCESSING.items() if v == self.cb_processing.get()), "auto")
+        d["accuracy"]["short_window"] = self.var_short.get()
         d["accuracy"].update(preset=next((k for k, v in QUALITY.items() if v == self.cb_quality.get()), "auto"),
                              live_preview=self.cb_preview.get())
         d["deepl"]["api_key"] = self.ent_deepl.get().strip()
@@ -952,6 +1350,13 @@ class App:
             game_processes=[x.strip() for x in self.ent_games.get().split(",") if x.strip()][:30],
         )
         d["fixes"] = parse_fixes(self.txt_fixes.get("1.0", "end"))
+        to = self.cb_tb_to.get()
+        d["talkback"].update(
+            enabled=self.var_tb.get(), hotkey=self.ent_tb_key.get().strip().lower() or "ctrl+alt+t",
+            my_language=L.code_from_label(self.cb_tb_my.get()) or "en",
+            to_language="auto" if to == THEIR_LANGUAGE else (L.code_from_label(to) or "auto"),
+            show_seconds=_int(self.sp_tb_secs, 15, 3, 120), mute_discord=self.var_tb_mute.get(),
+        )
         d["overlay"].update(
             text_size=_int(self.sp_text, 24, 10, 72), name_size=_int(self.sp_name, 22, 10, 72),
             original_size=_int(self.sp_orig, 15, 10, 72),
@@ -1063,14 +1468,29 @@ def scrollable(parent):
     inner = ttk.Frame(canvas, padding=14)
     win = canvas.create_window((0, 0), window=inner, anchor="nw")
     inner.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
-    last = {"w": None}
+    # Resizing: re-laying out a whole page (dozens of themed widgets) on every pixel of a drag
+    # is what made the window freeze. So the page follows the new width once the drag pauses
+    # (120 ms), and pages you can't see follow only when you open them.
+    state = {"applied": None, "want": None, "job": None, "visible": lambda: True}
 
-    def fit_width(e):  # only when the width really changed: re-wrapping all text is what flickers
-        if e.width != last["w"]:
-            last["w"] = e.width
-            canvas.itemconfigure(win, width=e.width)
+    def apply_width():
+        state["job"] = None
+        if state["want"] and state["want"] != state["applied"] and state["visible"]():
+            state["applied"] = state["want"]
+            canvas.itemconfigure(win, width=state["want"])
+
+    def fit_width(e):
+        state["want"] = e.width
+        if state["applied"] is None:  # first layout: right away
+            apply_width()
+            return
+        if state["job"]:
+            canvas.after_cancel(state["job"])
+        state["job"] = canvas.after(120, apply_width)
 
     canvas.bind("<Configure>", fit_width)
+    outer.refit = apply_width          # called when the page is shown
+    outer.fit_state = state
     canvas.configure(yscrollcommand=bar.set)
     bar.pack(side="right", fill="y")
     canvas.pack(side="left", fill="both", expand=True)

@@ -1,4 +1,5 @@
 import json
+import sys
 import queue
 import threading
 import time
@@ -13,7 +14,6 @@ from quicktalk.audio_util import normalize_peak, resample
 from quicktalk.config import DEFAULTS, _wrap, load_config, resolved_engine, resolved_model, save_config, validate
 from quicktalk.discord_rpc import DiscordVoiceWatcher, TokenStore
 from quicktalk.pipeline import LanguagePicker, Pipeline
-from quicktalk.router import SampleFifo, VoiceRouter
 from quicktalk.segmenter import SpeakerSegmenter, VadSegmenter
 from quicktalk.sources import AudioRing
 from quicktalk.stt import is_hallucination
@@ -495,42 +495,6 @@ def test_webview_streams_and_protects_lan():
         lan.stop()
 
 
-def make_router():
-    r = VoiceRouter("", "cable")
-    r._out = object()
-    r._out_channels = 2
-    r._pass = SampleFifo(48000)
-    r._play = SampleFifo(48000 * 10)
-    return r
-
-
-def cable_pull(r, frames=480):
-    out = np.zeros((frames, 2), dtype=np.float32)
-    r._on_cable(out, frames, None, None)
-    return out
-
-
-def test_voice_reply_router_mutes_and_plays():
-    r = make_router()
-    mic = np.full((480, 1), 0.5, dtype=np.float32)
-    r._on_mic(mic, 480, None, None)
-    assert np.allclose(cable_pull(r), 0.5)
-    r.begin_recording()
-    r._on_mic(mic, 480, None, None)
-    assert np.allclose(cable_pull(r), 0.0)
-    r.end_recording()
-    t = threading.Thread(target=r.play_to_cable, args=(np.full(960, -0.25, np.float32), 48000, 5))
-    t.start()
-    time.sleep(0.05)
-    assert np.allclose(cable_pull(r), -0.25)
-    while t.is_alive():
-        cable_pull(r)
-        time.sleep(0.001)
-    r.release()
-    r._on_mic(mic, 480, None, None)
-    assert np.allclose(cable_pull(r), 0.5)
-
-
 # ================================================================ whole engine, wired up, with fakes at the edges
 def test_engine_end_to_end_with_fake_discord(tmp_path, monkeypatch):
     import quicktalk.app as appmod
@@ -538,7 +502,7 @@ def test_engine_end_to_end_with_fake_discord(tmp_path, monkeypatch):
     import quicktalk.stt as sttmod
 
     class FakeTranscriber(FakeSTT):
-        device, model_name = "cpu", "small"
+        device, model_name, processing, parked = "cpu", "small", "cpu", False
 
         def __init__(self, *a, **k):
             super().__init__()
@@ -595,6 +559,75 @@ def test_engine_end_to_end_with_fake_discord(tmp_path, monkeypatch):
             if ev["type"] == "final":
                 final = ev
         assert final and final["speakers"] == ["L"] and final["text"] == "Where are you?"
+    finally:
+        eng.stop()
+        fake.close()
+
+
+def test_engine_talkback_end_to_end(tmp_path, monkeypatch):
+    """Engine with talk-back on: old read-only login -> one Authorize, hotkey -> muted while
+    recording -> line in German with its plain-letter version -> unmuted."""
+    import quicktalk.app as appmod
+    import quicktalk.discord_rpc as rpc
+    import quicktalk.stt as sttmod
+    from quicktalk import talkback
+
+    class FakeTranscriber(FakeSTT):
+        device, model_name, processing, parked = "cpu", "small", "cpu", False
+
+        def __init__(self, *a, **k):
+            super().__init__()
+
+        def transcribe(self, audio, lang, task="transcribe", **k):
+            return "My name is Lefteris" if lang == "en" else super().transcribe(audio, lang, task, **k)
+
+    class QuietSource:
+        kind, description = "discord", "fake Discord audio"
+
+        def __init__(self, ring):
+            pass
+
+        def alive(self):
+            return True
+
+        def stop(self):
+            pass
+
+    monkeypatch.setattr(talkback, "FLAG", tmp_path / "talkback_muted")
+    sock = str(tmp_path / "discord-ipc-0")
+    fake = FakeDiscord(sock)
+    store = TokenStore(tmp_path / "t.bin")
+    store.save({"access_token": "tok-1", "refresh_token": "r", "expires_at": time.time() + 3600})   # 0.6 login
+    real_watcher = rpc.DiscordVoiceWatcher
+    oauth = lambda form: {"access_token": "tok-1", "refresh_token": "r2", "expires_at": time.time() + 3600,  # noqa: E731
+                          "scope": "rpc rpc.voice.read rpc.voice.write"}
+    monkeypatch.setattr(sttmod, "Transcriber", FakeTranscriber)
+    monkeypatch.setattr(sttmod, "has_cuda", lambda: False)
+    monkeypatch.setattr(appmod, "open_source", lambda cfg, ring: (QuietSource(ring), None))
+    monkeypatch.setattr(rpc, "TokenStore", lambda enabled=True: store)
+    monkeypatch.setattr(rpc, "DiscordVoiceWatcher", lambda *a, **k: real_watcher(*a, paths=[sock], oauth_post=oauth, **k))
+
+    cfg = cfg_with(discord={"client_id": "123", "client_secret": "s"}, talkback={"enabled": True, "show_seconds": 20})
+    ui: queue.Queue = queue.Queue()
+    eng = appmod.Engine(cfg, ui)
+    eng.start()
+    try:
+        assert fake.ready.wait(5) and eng.watcher.connected.wait(5)
+        assert fake.authorize_calls == 1 and eng.watcher.can_mute
+        eng.voice.recorder_factory = _FakeMic
+        eng.voice._translator = _FakeTranslator()
+        eng.voice.trigger()
+        line = None
+        deadline = time.time() + 8
+        while line is None and time.time() < deadline:
+            try:
+                ev = ui.get(timeout=0.5)
+            except queue.Empty:
+                continue
+            if ev["type"] == "talkback":
+                line = ev
+        assert line and (line["say"], line["sounds"], line["seconds"]) == ("Ich heiße Lefteris", "Ich heisse Lefteris", 20.0)
+        assert fake.voice_args == [{"mute": True}, {"mute": False}] and not fake.mute
     finally:
         eng.stop()
         fake.close()
@@ -736,11 +769,12 @@ def _transcriber(monkeypatch, gpu_ok=True):
     loads, statuses = [], []
     cpu = _CpuModel()
 
-    def fake_load(self, device, compute_type):
-        loads.append((self.model_name, device))
+    def fake_load(self, name, device, compute_type, threads):
+        loads.append((name, device))
         return _BrokenGpuModel() if device == "cuda" else cpu
 
     monkeypatch.setattr(sttmod.Transcriber, "_load", fake_load)
+    monkeypatch.setattr(sttmod.Transcriber, "_hook", lambda self, wm, enc, to_cpu: None)  # fakes have no encoder
     monkeypatch.setattr(gpu, "cuda_status", lambda: (gpu_ok, "ok" if gpu_ok else "NVIDIA GPU found, but GPU support isn't installed"))
     t = sttmod.Transcriber("medium", "auto", "auto", 4, status=statuses.append, cpu_model="small")
     return t, loads, statuses, cpu
@@ -887,14 +921,29 @@ def test_retry_from_tray_is_one_new_attempt(tmp_path, monkeypatch):
         fake.close()
 
 
-def test_client_refuses_anything_but_reading():
-    from quicktalk.discord_rpc import ALLOWED_COMMANDS
-
+def test_client_refuses_anything_but_reading_and_your_own_mute():
     w = DiscordVoiceWatcher("1", "s", token_store=TokenStore(enabled=False))
-    for cmd in ("SET_VOICE_SETTINGS", "SELECT_VOICE_CHANNEL", "SET_USER_VOICE_SETTINGS", "SET_ACTIVITY"):
+    for cmd in ("SELECT_VOICE_CHANNEL", "SET_USER_VOICE_SETTINGS", "SET_ACTIVITY", "SELECT_TEXT_CHANNEL"):
         with pytest.raises(PermissionError):
             w._request(cmd)
-    assert "SET_VOICE_SETTINGS" not in ALLOWED_COMMANDS
+    # talk-back may change exactly one thing: your own mute, on or off
+    for bad in ({"deaf": True}, {"mute": True, "deaf": True}, {"input": {"volume": 0}}, {"mute": "yes"}, {}):
+        with pytest.raises(PermissionError):
+            w._request("SET_VOICE_SETTINGS", bad)
+    with pytest.raises(PermissionError):
+        w.set_mute(True)              # and only once Discord allowed it (talk-back turned on + Authorize)
+
+
+def test_mute_permission_is_only_asked_for_with_talkback():
+    from quicktalk.discord_rpc import SCOPES, WRITE_SCOPE
+
+    plain = DiscordVoiceWatcher("1", "s", token_store=TokenStore(enabled=False))
+    talk = DiscordVoiceWatcher("1", "s", token_store=TokenStore(enabled=False), write_voice=True)
+    assert plain.scopes == SCOPES and WRITE_SCOPE not in plain.scopes
+    assert talk.scopes == SCOPES + [WRITE_SCOPE]
+    old_token = {"access_token": "a", "scope": "rpc rpc.voice.read", "expires_at": time.time() + 99}
+    assert plain._has_scopes(old_token) and not talk._has_scopes(old_token)   # -> one new Authorize
+    assert talk._has_scopes({"scope": "rpc rpc.voice.read rpc.voice.write"})
 
 
 @pytest.mark.parametrize("err,advice", [
@@ -1270,8 +1319,7 @@ def test_no_keyboard_hook_library_anywhere():
 
     for f in pathlib.Path("quicktalk").glob("*.py"):
         text = f.read_text(encoding="utf-8")
-        if f.name != "speak.py":                                   # optional, opt-in feature only
-            assert "import keyboard" not in text, f.name
+        assert "import keyboard" not in text, f.name
     assert "keyboard" not in pathlib.Path("requirements.txt").read_text()
 
 
@@ -1650,33 +1698,49 @@ def _fake_transcriber(device="cuda", name="medium"):
 
     t = object.__new__(Transcriber)
     t.device, t.model_name, t.compute_type, t.cpu_threads = device, name, "int8_float16", 4
-    t._lock, t.parked, t._spare = threading.Lock(), False, {}
+    t._lock, t.parked, t.decoder, t._frames = threading.Lock(), False, None, None
+    t.processing, t.short_window, t.stats = ("gpu" if device == "cuda" else "cpu"), True, {"short": 0, "full_retry": 0}
     t.status = lambda s: None
-    t.model = types.SimpleNamespace(model=_FakeCT2(), name=name)
-    t._load = lambda device, ct: types.SimpleNamespace(model=_FakeCT2(), name=t.model_name)
+    t.model = types.SimpleNamespace(model=_FakeCT2(), name=name, device=device)
+    t._load = lambda name, device, ct, threads: types.SimpleNamespace(model=_FakeCT2(), name=name, device=device)
+    t._hook = lambda wm, enc, to_cpu: setattr(wm, "hooked_to", (enc, to_cpu))
     return t
 
 
 def test_parking_frees_the_gpu_and_comes_back_by_itself():
     t = _fake_transcriber()
-    assert t.park() and t.parked and t.model.model.calls == [("unload", True)]   # weights to normal memory
-    assert not t.park()                                                           # already parked
+    assert t.park(full=False) and t.parked and t.model.model.calls == [("unload", True)]   # GPU -> normal memory
+    assert not t.park()                                                                     # already parked
     t._wake_locked()
     assert not t.parked and t.model.model.model_is_loaded
+    assert t.park(full=True) and t.model.model.calls[-1] == ("unload", False)               # everything freed
+    t._wake_locked()
     cpu = _fake_transcriber(device="cpu")
-    assert not cpu.park()                                                         # nothing to free on CPU
+    assert not cpu.park(full=False)                                                         # nothing on a GPU
+    assert cpu.park(full=True) and cpu.model.model.calls == [("unload", False)]             # but memory, yes
 
 
-def test_game_mode_switch_keeps_only_one_model_on_the_gpu():
+def test_game_mode_split_gives_the_writing_to_the_processor():
     t = _fake_transcriber()
     first = t.model
-    assert t.switch("small") and t.model_name == "small" and t.model.name == "small"
-    assert first.model.calls == [("unload", True)] and t._spare == {"medium": first}
-    assert t.switch("medium") and t.model is first and first.model.model_is_loaded   # back quickly from memory
-    assert not t.switch("medium")
-    t.park()
-    t.switch("small")
-    assert t.parked and not t.model.model.model_is_loaded    # parked stays parked until someone talks
+    assert t.configure("small", "split") and t.model_name == "small" and t.processing == "split"
+    assert t.model.device == "cuda" and t.decoder.device == "cpu"          # GPU listens, processor writes
+    assert t.decoder.hooked_to == (t.model, True)                          # the writer uses the GPU's encoder
+    assert first.model.calls == [("unload", False)]                         # old model really freed
+    assert t.configure("medium", "gpu") and t.decoder is None and t.processing == "gpu"
+    assert not t.configure("medium", "gpu")                                 # nothing to change
+    t.park(full=False)
+    t.configure("small", "split")
+    assert t.parked and not t.model.model.model_is_loaded                   # stays off the GPU until someone talks
+    cpu = _fake_transcriber(device="cpu")
+    assert not cpu.configure("small", "split")                              # no GPU: nothing to move
+
+
+def test_short_window_and_token_cap():
+    from quicktalk.stt import max_tokens, window_frames
+
+    assert window_frames(2.5) == 1000 and window_frames(8) == 1200 and window_frames(29) == 3000
+    assert max_tokens(2.5) == 54 and max_tokens(30) == 220      # far above normal speech (~4 tokens/s)
 
 
 def test_engine_frees_gpu_when_you_leave_the_voice_channel():
@@ -1687,6 +1751,7 @@ def test_engine_frees_gpu_when_you_leave_the_voice_channel():
     eng = appmod.Engine(cfg_with(gaming={"auto_game_mode": False}), queue.Queue())
     eng.stt = _fake_transcriber()
     eng.normal_model = eng.game_model = "medium"
+    eng.normal_proc = eng.game_proc = "gpu"
     connected = types.SimpleNamespace(is_set=lambda: True)
     eng.watcher = types.SimpleNamespace(connected=connected, channel_id="1")
     now = time.monotonic()
@@ -1884,14 +1949,11 @@ def test_update_download_is_verified_and_safe(tmp_path):
         download(check("0.5.0", opener=_opener(rel, files)), opener=_opener(rel, files), folder=tmp_path / "u4")
 
 
-def test_login_saved_under_the_old_name_is_kept(tmp_path, monkeypatch):
+def test_login_lives_in_appdata_quicktalk(tmp_path, monkeypatch):
     from quicktalk.discord_rpc import data_dir
 
     monkeypatch.setenv("APPDATA", str(tmp_path))
-    (tmp_path / "Dolmetscher").mkdir()
-    (tmp_path / "Dolmetscher" / "discord_token.bin").write_bytes(b"x")
     assert data_dir() == tmp_path / "QuickTalk"
-    assert (tmp_path / "QuickTalk" / "discord_token.bin").read_bytes() == b"x"
 
 
 def test_connect_while_still_loading_waits_instead_of_crashing():
@@ -1922,3 +1984,773 @@ def test_a_bug_in_an_event_handler_does_not_drop_discord():
 
     _safe(broken, "speaking")("2", True, 1.0)   # logged, not raised
     assert calls == [("2", True, 1.0)]
+
+
+# ================================================================ game profiles
+def _gp(tmp_path):
+    from quicktalk.game_profiles import GameProfiles
+    from quicktalk.profiles import FriendProfiles
+
+    friends = FriendProfiles(tmp_path / "friends.json")
+    friends.seen({"100000000000000002": "Jonas", "100000000000000003": "Lena"})
+    return GameProfiles(tmp_path / "game_profiles.json"), friends
+
+
+def test_profile_keeps_the_look_and_loads_it_back(tmp_path):
+    gp, friends = _gp(tmp_path)
+    cfgp = tmp_path / "config.toml"
+    d = _plain_cfg(cfg_with(overlay={"position": "top-left", "text_size": 30}, fixes={"nade": "grenade"}))
+    save_config(d, cfgp)
+    friends.update("100000000000000002", color="#FF0000")
+    gp.create("Wardogs", load_config(cfgp), friends)
+    # back to something else
+    d2 = _plain_cfg(cfg_with())
+    save_config(d2, cfgp)
+    friends.update("100000000000000002", color="#00FF00")
+    gp.apply("Wardogs", cfgp, friends)
+    c = load_config(cfgp)
+    assert c.overlay.position == "top-left" and c.overlay.text_size == 30 and dict(c.fixes) == {"nade": "grenade"}
+    assert friends.color("100000000000000002") == "#FF0000" and gp.active == "Wardogs"
+    assert c.discord.names == d2["discord"]["names"]           # things outside a profile are untouched
+    # survives a restart
+    from quicktalk.game_profiles import GameProfiles
+
+    again = GameProfiles(tmp_path / "game_profiles.json")
+    assert again.names() == ["Wardogs"] and again.active == "Wardogs"
+
+
+def test_profile_rename_duplicate_delete_and_one_game_one_profile(tmp_path):
+    gp, friends = _gp(tmp_path)
+    cfg = cfg_with()
+    gp.create("A", cfg)
+    gp.set_games("A", ["Wardogs", "cs2.exe"])                       # .exe added for you
+    assert gp.get("A")["games"] == ["Wardogs.exe", "cs2.exe"] and gp.for_game("WARDOGS.EXE") == "A"
+    b = gp.duplicate("A")
+    assert b == "A (2)" and gp.get(b)["games"] == []                # a game starts only one profile
+    gp.set_games(b, ["cs2.exe"])
+    assert gp.get("A")["games"] == ["Wardogs.exe"] and gp.for_game("cs2.exe") == b
+    gp.active = "A"
+    assert gp.rename("A", "Wardogs") == "Wardogs" and gp.active == "Wardogs"
+    with pytest.raises(ValueError):
+        gp.rename(b, "Wardogs")                                       # name taken
+    with pytest.raises(ValueError):
+        gp.create("bad/name", cfg)
+    gp.delete("Wardogs")
+    assert gp.names() == [b] and gp.active is None
+
+
+def test_profile_export_has_no_discord_ids_and_import_is_checked(tmp_path):
+    gp, friends = _gp(tmp_path)
+    friends.update("100000000000000002", color="#FF0000")
+    gp.create("Wardogs", cfg_with(overlay={"position": "top"}), friends)
+    out = tmp_path / "share.json"
+    gp.export("Wardogs", out, friends)
+    text = out.read_text(encoding="utf-8")
+    assert "100000000000000002" not in text and '"Jonas": "#FF0000"' in text
+    # a friend imports it: colors find their friends by name
+    from quicktalk.game_profiles import GameProfiles
+    from quicktalk.profiles import FriendProfiles
+
+    their_friends = FriendProfiles(tmp_path / "their_friends.json")
+    their_friends.seen({"200000000000000009": "Jonas"})
+    theirs = GameProfiles(tmp_path / "theirs.json")
+    name = theirs.import_file(out, their_friends)
+    assert name == "Wardogs" and theirs.get(name)["friend_colors"] == {"200000000000000009": "#FF0000"}
+    assert theirs.import_file(out, their_friends) == "Wardogs (2)"   # same name twice: kept both
+    bad = tmp_path / "bad.json"
+    bad.write_text(json.dumps({"quicktalk_profile": 1, "name": "x", "settings": {"overlay": {"position": "middle"}}}))
+    with pytest.raises(ValueError):
+        theirs.import_file(bad)                                         # settings the app wouldn't accept
+    bad.write_text(json.dumps({"something": "else"}))
+    with pytest.raises(ValueError):
+        theirs.import_file(bad)
+
+
+def test_auto_switch_loads_the_game_profile_and_goes_back(tmp_path):
+    from quicktalk.game_profiles import AutoSwitch
+
+    gp, _ = _gp(tmp_path)
+    gp.create("Desktop", cfg_with())
+    gp.create("Wardogs", cfg_with())
+    gp.set_games("Wardogs", ["Wardogs.exe"])
+    gp.active = "Desktop"
+    loaded = []
+
+    def apply(name, why):
+        loaded.append(name)
+        gp.active = name
+
+    a = AutoSwitch(gp, apply, settle_s=5)
+    a.tick("Wardogs.exe", True, None, 0)
+    a.tick("explorer.exe", False, None, 2)          # alt-tab out quickly: nothing
+    a.tick("Wardogs.exe", True, None, 3)
+    a.tick("Wardogs.exe", True, None, 7)
+    assert loaded == []                             # not 5 s in a row yet
+    a.tick("Wardogs.exe", True, None, 8.5)
+    assert loaded == ["Wardogs"] and a.return_to == "Desktop" and a.last_game == "Wardogs.exe"
+    a.tick("explorer.exe", False, {"wardogs.exe", "explorer.exe"}, 20)
+    assert loaded == ["Wardogs"]                    # game still running in the background: stay
+    a.tick("explorer.exe", False, {"explorer.exe"}, 40)
+    assert loaded == ["Wardogs", "Desktop"]         # game closed: back to what you had
+
+
+def test_auto_switch_does_not_undo_a_manual_choice(tmp_path):
+    from quicktalk.game_profiles import AutoSwitch
+
+    gp, _ = _gp(tmp_path)
+    for n in ("Desktop", "Wardogs", "Mine"):
+        gp.create(n, cfg_with())
+    gp.set_games("Wardogs", ["Wardogs.exe"])
+    gp.active = "Desktop"
+    loaded = []
+    a = AutoSwitch(gp, lambda n, w: (loaded.append(n), setattr(gp, "active", n)), settle_s=0)
+    a.tick("Wardogs.exe", True, None, 0)
+    a.tick("Wardogs.exe", True, None, 1)
+    gp.active = "Mine"                              # you picked another one in the tray
+    a.tick("explorer.exe", False, {"explorer.exe"}, 50)
+    assert loaded == ["Wardogs"] and gp.active == "Mine"
+
+
+def test_word_fixes_and_gaming_apply_without_restarting(tmp_path):
+    import quicktalk.app as appmod
+
+    eng = appmod.Engine(cfg_with(), queue.Queue())
+    out = []
+    eng.pipeline = Pipeline(cfg_with(), FakeSTT(), None, out.append)
+    eng.stt, eng.normal_model, eng.normal_proc = _fake_transcriber(), "medium", "gpu"
+    eng.apply_live(cfg_with(fixes={"Where": "Wo"}, gaming={"game_quality": "fast"}))
+    assert eng.pipeline.fixes == {"Where": "Wo"} and eng.game_model == "base" and eng.game_proc == "split"
+    from quicktalk.runner import LIVE
+
+    assert {"fixes", "gaming", "overlay"} <= LIVE and "languages" not in LIVE
+
+
+def test_short_window_redoes_unsure_sentences_with_the_full_window():
+    import types
+
+    t = _fake_transcriber()
+    seen, calls = [], []
+
+    class Model:
+        def transcribe(self, audio, **k):
+            seen.append(t._frames)
+            calls.append(1)
+            unsure = len(calls) == 1
+            seg = types.SimpleNamespace(text="Hello there", no_speech_prob=0.0, avg_logprob=-1.4 if unsure else -0.2,
+                                        compression_ratio=1.2)
+            return iter([seg]), None
+
+    t.model = Model()
+    assert t._transcribe(np.ones(16000 * 3, np.float32), "en", "transcribe", None, False) == "Hello there"
+    assert seen == [1000, None] and t.stats == {"short": 1, "full_retry": 1}   # 10 s first, then the full 30 s
+    seen.clear()
+    t._transcribe(np.ones(16000 * 3, np.float32), "en", "transcribe", None, False)
+    assert seen == [1000]                            # sure the first time: no second pass
+
+
+def test_split_mode_writes_with_the_processor_copy():
+    import types
+
+    t = _fake_transcriber()
+    used = []
+    t.model = types.SimpleNamespace(transcribe=lambda a, **k: (used.append("gpu"), (iter([]), None))[1])
+    t.decoder = types.SimpleNamespace(transcribe=lambda a, **k: (used.append("cpu"), (iter([]), None))[1])
+    t.processing = "split"
+    t._transcribe(np.ones(16000, np.float32), "en", "transcribe", None, False)
+    t.processing = "gpu"
+    t._transcribe(np.ones(16000, np.float32), "en", "transcribe", None, False)
+    assert used == ["cpu", "gpu"]
+
+
+def test_start_with_windows_is_off_and_harmless_elsewhere():
+    import sys
+
+    from quicktalk import autostart
+
+    if sys.platform != "win32":
+        assert not autostart.available() and not autostart.is_enabled()
+        autostart.set_enabled(False)   # nothing happens, no error
+
+
+def test_settings_from_before_a_game_profile_come_back(tmp_path):
+    from quicktalk.game_profiles import BEFORE, AutoSwitch, GameProfiles
+
+    gp, friends = _gp(tmp_path)
+    cfgp = tmp_path / "config.toml"
+    save_config(_plain_cfg(cfg_with(overlay={"position": "bottom-right", "text_size": 26})), cfgp)
+    gp.create("Wardogs", cfg_with(overlay={"position": "top"}))
+    gp.set_games("Wardogs", ["Wardogs.exe"])
+    gp.active = None                                   # no profile in use: just your own settings
+
+    def apply(name, why):
+        gp.apply(name, cfgp, friends, remember_before=(name != BEFORE and gp.active is None))
+
+    a = AutoSwitch(gp, apply, settle_s=0)
+    a.tick("Wardogs.exe", True, None, 0)
+    a.tick("Wardogs.exe", True, None, 1)
+    assert load_config(cfgp).overlay.position == "top"
+    assert GameProfiles(tmp_path / "game_profiles.json").before is not None   # survives a restart
+    a.tick("explorer.exe", False, {"explorer.exe"}, 60)
+    c = load_config(cfgp)
+    assert c.overlay.position == "bottom-right" and c.overlay.text_size == 26 and gp.active is None
+
+
+def test_profile_never_writes_over_a_broken_config(tmp_path):
+    gp, friends = _gp(tmp_path)
+    gp.create("A", cfg_with())
+    cfgp = tmp_path / "config.toml"
+    cfgp.write_text("[overlay\\nbroken = ", encoding="utf-8")
+    with pytest.raises(ValueError):
+        gp.apply("A", cfgp, friends)
+    assert cfgp.read_text(encoding="utf-8") == "[overlay\\nbroken = "
+
+
+def test_turning_game_mode_off_mid_game_goes_back_to_normal():
+    import quicktalk.app as appmod
+
+    eng = appmod.Engine(cfg_with(gaming={"auto_game_mode": False}), queue.Queue())
+    eng.stt = _fake_transcriber(name="small")
+    eng.stt.processing = "split"                      # still in the game setup
+    eng.normal_model, eng.normal_proc, eng.game_model, eng.game_proc = "medium", "gpu", "small", "split"
+    eng.game.active = True
+    eng._last_speech = time.monotonic()
+    eng._gaming_tick(time.monotonic())
+    for _ in range(50):
+        if eng.stt.model_name == "medium":
+            break
+        time.sleep(0.02)
+    assert (eng.stt.model_name, eng.stt.processing) == ("medium", "gpu") and not eng.game.active
+
+
+# ================================================================ talk-back
+class _FakeWatcher:
+    def __init__(self, muted=False, can_mute=True):
+        self.connected = threading.Event()
+        self.connected.set()
+        self.can_mute, self.muted, self.log = can_mute, muted, []
+
+    def is_muted(self):
+        return self.muted
+
+    def set_mute(self, on):
+        self.log.append(on)
+        self.muted = on
+
+
+class _FakeMic:
+    """Plays 0.6 s of silence, 1.2 s of 'speech', then silence, like someone saying a sentence."""
+
+    def __init__(self, hint=""):
+        self.on_audio = None
+        self._t = None
+
+    def start(self):
+        def feed():
+            rng = np.random.default_rng(0)
+            t = np.arange(480) / 16000
+            for i in range(200):
+                talking = 20 <= i < 60
+                block = (0.4 * np.sin(2 * np.pi * 220 * t) * (1 + 0.5 * rng.standard_normal(480))).astype(np.float32) \
+                    if talking else np.zeros(480, np.float32)
+                self.audio.append(block)
+                if self.on_audio:
+                    self.on_audio(block)
+                time.sleep(0.002)
+        self.audio = []
+        self._t = threading.Thread(target=feed, daemon=True)
+        self._t.start()
+
+    def stop(self):
+        return np.concatenate(self.audio) if self.audio else np.zeros(0, np.float32)
+
+
+def _talk_engine(watcher, said="My name is Lefteris", friends=("de",)):
+    import types
+
+    out = []
+    stt = types.SimpleNamespace(transcribe=lambda a, lang, task="transcribe", **k: said if task == "transcribe" else "x",
+                                detect=lambda a, allowed=None: ("en", 0.9))
+    cfg = cfg_with(talkback={"enabled": True, "end_silence_ms": 600}, languages={"friends": list(friends)})
+    eng = types.SimpleNamespace(cfg=cfg, watcher=watcher, stt=stt, emit=out.append, pipeline=None)
+    return eng, out
+
+
+class _FakeTranslator:
+    def translate(self, text, src, tgt):
+        assert (src, tgt) == ("en", "de")
+        return "Ich heiße Lefteris"
+
+
+def test_talkback_mutes_records_translates_and_unmutes(tmp_path, monkeypatch):
+    from quicktalk import talkback
+
+    monkeypatch.setattr(talkback, "FLAG", tmp_path / "talkback_muted")
+    w = _FakeWatcher()
+    eng, out = _talk_engine(w)
+    tb = talkback.TalkBack(eng, recorder_factory=_FakeMic)
+    tb._translator = _FakeTranslator()
+    tb.trigger()
+    for _ in range(300):
+        if not tb.busy:
+            break
+        time.sleep(0.01)
+    shown = [e for e in out if e["type"] == "talkback"]
+    assert w.log == [True, False] and not w.muted                       # muted only while recording
+    assert shown and shown[0]["say"] == "Ich heiße Lefteris" and shown[0]["sounds"] == "Ich heisse Lefteris"
+    assert shown[0]["said"] == "My name is Lefteris" and shown[0]["seconds"] == 15
+    assert not (tmp_path / "talkback_muted").exists()
+
+
+def test_talkback_leaves_you_muted_if_you_already_were(tmp_path, monkeypatch):
+    from quicktalk import talkback
+
+    monkeypatch.setattr(talkback, "FLAG", tmp_path / "talkback_muted")
+    w = _FakeWatcher(muted=True)
+    eng, out = _talk_engine(w)
+    tb = talkback.TalkBack(eng, recorder_factory=_FakeMic)
+    tb._translator = _FakeTranslator()
+    tb.trigger()
+    for _ in range(300):
+        if not tb.busy:
+            break
+        time.sleep(0.01)
+    assert w.log == [] and w.muted                                       # we didn't touch it
+
+
+def test_talkback_always_unmutes_even_when_translation_fails(tmp_path, monkeypatch):
+    from quicktalk import talkback
+
+    monkeypatch.setattr(talkback, "FLAG", tmp_path / "talkback_muted")
+    w = _FakeWatcher()
+    eng, out = _talk_engine(w)
+    tb = talkback.TalkBack(eng, recorder_factory=_FakeMic)
+
+    class Broken:
+        def translate(self, *a):
+            raise RuntimeError("no model")
+
+    tb._translator = Broken()
+    tb.trigger()
+    for _ in range(300):
+        if not tb.busy:
+            break
+        time.sleep(0.01)
+    assert w.log == [True, False] and not w.muted
+    assert any("didn't work" in e.get("text", "") for e in out)
+
+
+def test_talkback_unmutes_you_after_a_crash(tmp_path, monkeypatch):
+    from quicktalk import talkback
+
+    flag = tmp_path / "talkback_muted"
+    flag.write_text("1")
+    monkeypatch.setattr(talkback, "FLAG", flag)
+    w = _FakeWatcher(muted=True)
+    eng, _ = _talk_engine(w)
+    talkback.TalkBack(eng, recorder_factory=_FakeMic)
+    for _ in range(100):
+        if not flag.exists():
+            break
+        time.sleep(0.02)
+    assert w.log == [False] and not flag.exists()
+
+
+def test_end_of_speech_detection():
+    from quicktalk.talkback import EndOfSpeech
+
+    t = np.arange(16000) / 16000
+    rng = np.random.default_rng(1)
+    speech = (0.4 * np.sin(2 * np.pi * 200 * t) * (1 + 0.5 * rng.standard_normal(t.size))).astype(np.float32)
+    e = EndOfSpeech(end_silence_ms=600, max_seconds=15, wait_seconds=7)
+    assert e.feed(speech) is None and e.started
+    assert e.feed(np.zeros(16000, np.float32)) == "done"
+    quiet = EndOfSpeech(end_silence_ms=600, max_seconds=15, wait_seconds=2)
+    assert quiet.feed(np.zeros(16000 * 3, np.float32)) == "nothing"
+
+
+def test_say_it_spelling():
+    from quicktalk.romanize import romanize
+
+    assert romanize("Ich heiße Lefteris", "de") == "Ich heisse Lefteris"
+    assert romanize("Schöne Grüße", "de") == "Schoene Gruesse"
+    assert romanize("Καλημέρα", "el") == "Kalimera"
+    assert romanize("Привет", "ru") == "Privet"
+    assert romanize("Ça va très bien", "fr") == "Ca va tres bien"
+    assert romanize("Hello there", "en") is None          # same text: nothing extra to show
+    assert romanize("こんにちは", "ja") is None             # no letter-by-letter spelling
+
+
+# ================================================================ AMD / Intel (DirectML) engine
+def _fake_onnx_whisper(tmp_path, monkeypatch, said=("hello", "world"), providers=("DmlExecutionProvider", "CPUExecutionProvider")):
+    """A tiny stand-in for the Xenova ONNX files + onnxruntime, that checks we follow the
+    merged-decoder protocol (empty cache first, then one token at a time with the cache)."""
+    import types
+    from tokenizers import Tokenizer
+    from tokenizers.models import WordLevel
+
+    words = ["<unk>", "hello", "world", "guten", "tag", ".", "a", "b", "c", "d"]
+    special = ["<|endoftext|>", "<|startoftranscript|>", "<|en|>", "<|de|>", "<|translate|>", "<|transcribe|>",
+               "<|startofprev|>", "<|nospeech|>", "<|notimestamps|>", "<|0.00|>"]
+    vocab = {w: i for i, w in enumerate(words + special)}
+    tok = Tokenizer(WordLevel(vocab, unk_token="<unk>"))
+    tok.add_special_tokens(special)
+    tok.save(str(tmp_path / "tokenizer.json"))
+    (tmp_path / "config.json").write_text(json.dumps({"decoder_attention_heads": 2, "d_model": 8}))
+    (tmp_path / "preprocessor_config.json").write_text(json.dumps({"feature_size": 80}))
+    (tmp_path / "generation_config.json").write_text(json.dumps({
+        "eos_token_id": 10, "decoder_start_token_id": 11, "no_timestamps_token_id": 18,
+        "lang_to_id": {"<|en|>": 12, "<|de|>": 13}, "task_to_id": {"translate": 14, "transcribe": 15},
+        "suppress_tokens": [6], "begin_suppress_tokens": [10]}))
+    script = [vocab[w] for w in said] + [10]
+    seen = {"steps": [], "enc_marker": None}
+
+    class Meta:
+        def __init__(self, name, type_, shape=None):
+            self.name, self.type, self.shape = name, type_, shape
+
+    class Session:
+        def __init__(self, path, opts=None, providers=None):
+            self.path, self.providers = str(path), list(providers or [])
+
+        def get_providers(self):
+            return [p for p in self.providers if p in providers]
+
+        def get_inputs(self):
+            if "encoder" in self.path:
+                return [Meta("input_features", "tensor(float16)")]
+            pkv = [Meta(f"past_key_values.0.{a}.{b}", "tensor(float16)", ["batch", 2, "past", 4])
+                   for a in ("decoder", "encoder") for b in ("key", "value")]
+            return [Meta("input_ids", "tensor(int64)"), Meta("encoder_hidden_states", "tensor(float16)")] + pkv + \
+                [Meta("use_cache_branch", "tensor(bool)")]
+
+        def get_outputs(self):
+            return [Meta(n, "") for n in ["logits"] + [f"present.0.{a}.{b}" for a in ("decoder", "encoder") for b in ("key", "value")]]
+
+        def run(self, names, feeds):
+            if "encoder" in self.path:
+                x = feeds["input_features"]
+                assert x.dtype == np.float16 and x.shape == (1, 80, 3000)
+                return [np.full((1, 6, 8), 0.5, np.float16)]
+            ids = feeds["input_ids"]
+            cache = bool(feeds["use_cache_branch"][0])
+            dk = feeds["past_key_values.0.decoder.key"]
+            ek = feeds["past_key_values.0.encoder.key"]
+            assert ids.dtype == np.int64 and dk.dtype == np.float16 and feeds["encoder_hidden_states"].dtype == np.float16
+            if not cache:
+                assert dk.shape == (1, 2, 0, 4) and ek.shape == (1, 2, 0, 4)
+                assert names is None or "present.0.encoder.key" in names
+                past_len = 0
+            else:
+                assert ids.shape == (1, 1) and names and not any(".encoder." in n for n in names)
+                assert ek.shape == (1, 2, 6, 4) and float(ek[0, 0, 0, 0]) == 7.0   # the first pass's, kept
+                past_len = dk.shape[2]
+            seen["steps"].append((cache, ids.shape[1], past_len))
+            total = past_len + ids.shape[1]
+            if not cache:
+                seen["prompt"] = ids.shape[1]
+            n_out = total - seen["prompt"]                 # tokens generated so far
+            logits = np.zeros((1, ids.shape[1], len(vocab)), np.float16)
+            logits[0, -1, script[min(n_out, len(script) - 1)]] = 9.0
+            logits[0, -1, 6] = 20.0                        # suppressed token must never win
+            logits[0, -1, 19] = 30.0                       # neither may a timestamp
+            out = {"logits": logits,
+                   "present.0.decoder.key": np.zeros((1, 2, total, 4), np.float16),
+                   "present.0.decoder.value": np.zeros((1, 2, total, 4), np.float16),
+                   "present.0.encoder.key": np.full((1, 2, 6, 4), 7.0, np.float16),
+                   "present.0.encoder.value": np.zeros((1, 2, 6, 4), np.float16)}
+            return [out[n] for n in (names or list(out))]
+
+    fake = types.SimpleNamespace(
+        InferenceSession=Session, SessionOptions=lambda: types.SimpleNamespace(),
+        ExecutionMode=types.SimpleNamespace(ORT_SEQUENTIAL=0), get_available_providers=lambda: list(providers))
+    monkeypatch.setitem(sys.modules, "onnxruntime", fake)
+    return seen
+
+
+def test_directml_whisper_follows_the_decoder_protocol(tmp_path, monkeypatch):
+    from quicktalk.dml import OnnxWhisper
+
+    seen = _fake_onnx_whisper(tmp_path, monkeypatch)
+    w = OnnxWhisper(tmp_path)
+    assert w.on_gpu
+    audio = np.zeros(16000 * 2, np.float32)
+    text, avg, no_speech = w.generate(audio, "en", "transcribe", max_new_tokens=20)
+    assert text == "hello world" and avg <= 0 and 0 <= no_speech <= 1
+    # prompt = sot, en, transcribe, notimestamps -> 4 tokens, then one at a time with a growing cache
+    assert seen["steps"] == [(False, 4, 0), (True, 1, 4), (True, 1, 5)]
+    assert w._prompt("de", "translate", None) == [11, 13, 14, 18]
+    assert w.detect(audio, allowed=["de", "en"])[0] in ("de", "en")
+
+
+def test_directml_engine_has_the_transcriber_face(tmp_path, monkeypatch):
+    from quicktalk import dml
+
+    _fake_onnx_whisper(tmp_path, monkeypatch, said=("guten", "tag"))
+    monkeypatch.setattr(dml, "download", lambda *a, **k: tmp_path)
+    t = dml.DmlTranscriber("small", str(tmp_path))
+    assert (t.device, t.processing, t.model_name) == ("dml", "dml", "small")
+    assert t.transcribe(np.zeros(32000, np.float32), "de") == "guten tag"
+    assert not t.park(full=False) and not t.parked                  # a quiet moment: stays loaded
+    assert t.park() and t.parked and t.model is None
+    assert t.transcribe(np.zeros(32000, np.float32), "de") == "guten tag" and not t.parked   # comes back by itself
+
+
+def test_directml_refuses_without_the_graphics_card(tmp_path, monkeypatch):
+    from quicktalk import dml
+
+    _fake_onnx_whisper(tmp_path, monkeypatch, providers=("CPUExecutionProvider",))
+    monkeypatch.setattr(dml, "download", lambda *a, **k: tmp_path)
+    with pytest.raises(RuntimeError):
+        dml.DmlTranscriber("small", str(tmp_path))
+
+
+def test_auto_only_picks_real_amd_or_intel_arc_cards(monkeypatch):
+    from quicktalk import dml
+
+    monkeypatch.setattr(dml, "available", lambda: True)
+    for cards, want in [([("AMD Radeon RX 6700 XT", "AMD")], "AMD Radeon RX 6700 XT"),
+                        ([("Intel(R) Arc(TM) A770 Graphics", "Intel")], "Intel(R) Arc(TM) A770 Graphics"),
+                        ([("Intel(R) UHD Graphics 620", "Intel")], None),
+                        ([("NVIDIA GeForce RTX 3060", "NVIDIA")], None), ([], None)]:
+        monkeypatch.setattr(dml, "graphics_cards", lambda c=cards: c)
+        assert dml.auto_card() == want
+    monkeypatch.setattr(dml, "available", lambda: False)
+    monkeypatch.setattr(dml, "graphics_cards", lambda: [("AMD Radeon RX 7800 XT", "AMD")])
+    assert dml.auto_card() is None
+
+
+def test_talkback_times_apply_live_but_turning_it_on_restarts(tmp_path, monkeypatch):
+    import types
+
+    from quicktalk import runner as rmod
+
+    path = tmp_path / "config.toml"
+    save_config(load_config(None), path)
+    r = rmod.Runner.__new__(rmod.Runner)
+    r.path, r._mtime, r.cfg, r._quiet_apply = path, 0.0, load_config(path), True
+    r.profiles = types.SimpleNamespace(remember=True)
+    r.overlay = types.SimpleNamespace(apply_config=lambda c: None, show_status=lambda *a: None)
+    r.tray, calls = None, []
+    r._hotkeys = lambda: calls.append("hotkeys")
+    r._restart_engine = lambda: calls.append("restart")
+    r.engine = types.SimpleNamespace(apply_live=lambda c: calls.append(("live", c.talkback.show_seconds)))
+    monkeypatch.setattr(rmod, "set_low_priority", lambda on: None)
+    r._mtime = r._stat()
+
+    def change(**tb):
+        c = load_config(path)
+        c.talkback.update(tb)
+        save_config(c, path)
+        calls.clear()
+        r._check_config(force=True)
+        return list(calls)
+
+    assert change(show_seconds=30) == ["hotkeys", ("live", 30)]
+    assert change(hotkey="ctrl+alt+y", to_language="fr") == ["hotkeys", ("live", 30)]
+    assert change(enabled=True) == ["hotkeys", "restart"]         # Discord must allow muting first
+    assert change(mute_discord=False) == ["hotkeys", "restart"]
+
+
+def test_talkback_mute_against_discord(tmp_path):
+    """Read-only token from before 0.7 -> one Authorize with the mute permission, then only
+    {"mute": true/false} ever reaches Discord."""
+    store = TokenStore(tmp_path / "tok.bin")
+    store.save({"access_token": "tok-1", "refresh_token": "r", "expires_at": time.time() + 3600,
+                "scope": "rpc rpc.voice.read"})
+    sock = str(tmp_path / "discord-ipc-0")
+    fake = FakeDiscord(sock)
+    oauth = lambda form: {"access_token": "tok-1", "refresh_token": "r2", "expires_at": time.time() + 3600,  # noqa: E731
+                          "scope": "rpc rpc.voice.read rpc.voice.write"}
+    w = DiscordVoiceWatcher("123", "secret", token_store=store, paths=[sock], oauth_post=oauth, write_voice=True)
+    w.start()
+    try:
+        assert w.connected.wait(5)
+        assert fake.authorize_calls == 1 and "rpc.voice.write" in fake.authorize_args[0]["scopes"]
+        assert w.can_mute and not w.is_muted()
+        w.set_mute(True)
+        assert fake.mute and w.is_muted()
+        w.set_mute(False)
+        assert not fake.mute and fake.voice_args == [{"mute": True}, {"mute": False}]
+        with pytest.raises(PermissionError):
+            w.call("SET_VOICE_SETTINGS", {"deaf": True})
+        assert fake.voice_args == [{"mute": True}, {"mute": False}]      # never sent
+    finally:
+        w.stop()
+        fake.close()
+    # next start: the saved token already has the permission, no popup
+    sock2 = str(tmp_path / "discord-ipc-1")
+    fake2 = FakeDiscord(sock2)
+    w2 = DiscordVoiceWatcher("123", "secret", token_store=store, paths=[sock2], oauth_post=lambda f: pytest.fail("popup"),
+                             write_voice=True)
+    w2.start()
+    try:
+        assert w2.connected.wait(5) and fake2.authorize_calls == 0
+    finally:
+        w2.stop()
+        fake2.close()
+
+
+def test_talkback_never_leaves_you_muted_when_discord_answers_late(tmp_path, monkeypatch):
+    from quicktalk import talkback
+
+    monkeypatch.setattr(talkback, "FLAG", tmp_path / "talkback_muted")
+
+    class Late(_FakeWatcher):
+        def set_mute(self, on):
+            super().set_mute(on)
+            if on:
+                raise TimeoutError("Discord did not answer SET_VOICE_SETTINGS")   # but it did mute
+
+    w = Late()
+    eng, out = _talk_engine(w)
+    tb = talkback.TalkBack(eng, recorder_factory=_FakeMic)
+    tb.trigger()
+    for _ in range(300):
+        if not tb.busy:
+            break
+        time.sleep(0.01)
+    assert not w.muted and w.log == [True, False]
+    assert not (tmp_path / "talkback_muted").exists()
+    assert any("didn't work" in e.get("text", "") for e in out)
+
+
+@pytest.mark.parametrize("proc,card,works,want", [
+    ("auto", "AMD Radeon RX 6700 XT", True, "dml"),      # recognised card: used by itself
+    ("auto", None, True, "cpu"),                         # Intel UHD / nothing: processor
+    ("dml", None, True, "dml"),                          # picked by hand: tried on any card
+    ("dml", None, False, "cpu"),                         # didn't work: processor, with a message
+    ("cpu", "AMD Radeon RX 6700 XT", True, "cpu"),       # processor only means processor only
+])
+def test_engine_picks_amd_intel_card(tmp_path, monkeypatch, proc, card, works, want):
+    import types
+
+    import quicktalk.app as appmod
+    import quicktalk.stt as sttmod
+    from quicktalk import dml
+
+    made = {}
+
+    class FakeTranscriber(FakeSTT):
+        model_name, parked = "small", False
+
+        def __init__(self, model, device="auto", *a, processing="gpu", **k):
+            super().__init__()
+            made["transcriber"] = (device, processing)
+            self.device, self.processing = "cpu", "cpu"
+
+    class FakeDml(FakeSTT):
+        device = processing = "dml"
+        model_name, parked = "small", False
+
+        def __init__(self, model, root, allow_download=True, status=None):
+            if not works:
+                raise RuntimeError("DirectML device lost")
+            super().__init__()
+            made["dml"] = model
+
+    monkeypatch.setattr(sttmod, "Transcriber", FakeTranscriber)
+    monkeypatch.setattr(sttmod, "has_cuda", lambda: False)
+    monkeypatch.setattr(dml, "DmlTranscriber", FakeDml)
+    monkeypatch.setattr(dml, "available", lambda: True)
+    monkeypatch.setattr(dml, "auto_card", lambda: card)
+    monkeypatch.setattr(appmod, "open_source", lambda cfg, ring: (types.SimpleNamespace(
+        kind="loopback", description="x", alive=lambda: True, stop=lambda: None), None))
+    ui: queue.Queue = queue.Queue()
+    eng = appmod.Engine(cfg_with(accuracy={"processing": proc}), ui)
+    eng.start()
+    try:
+        deadline = time.time() + 5
+        while eng.stt is None and time.time() < deadline:
+            time.sleep(0.02)
+        assert eng.stt.processing == want
+        if want == "dml":
+            assert made["dml"] == "small" and "transcriber" not in made
+        else:
+            assert made["transcriber"][1] == "cpu" or proc == "auto"
+        texts = []
+        while not ui.empty():
+            texts.append(str(ui.get().get("text", "")))
+        if proc == "dml" and not works:
+            assert any("didn't work" in t for t in texts)
+    finally:
+        eng.stop()
+
+
+def test_microphone_opens_mono_or_falls_back_to_stereo(monkeypatch):
+    import types
+
+    from quicktalk.talkback import MicRecorder
+
+    opened = []
+
+    class Stream:
+        def __init__(self, cb, channels):
+            self.cb, self.channels = cb, channels
+
+        def start_stream(self):
+            # 30 ms of a stereo 48 kHz signal: left 0.5, right -0.5 -> mono 0.0... use equal channels
+            frames = 1440
+            data = (np.full(frames * self.channels, 0.25 * 32767)).astype(np.int16).tobytes()
+            self.cb(data, frames, None, 0)
+
+        def stop_stream(self):
+            pass
+
+        def close(self):
+            pass
+
+    class PA:
+        def get_device_count(self):
+            return 1
+
+        def get_device_info_by_index(self, i):
+            return self.get_default_input_device_info()
+
+        def get_default_input_device_info(self):
+            return {"index": 0, "name": "Headset Mic", "defaultSampleRate": 48000, "maxInputChannels": 2}
+
+        def open(self, channels, stream_callback, **k):
+            opened.append(channels)
+            if channels == 1 and fail_mono:
+                raise OSError("Invalid number of channels")
+            return Stream(stream_callback, channels)
+
+        def terminate(self):
+            pass
+
+    monkeypatch.setitem(sys.modules, "pyaudiowpatch", types.SimpleNamespace(PyAudio=PA, paInt16=8, paContinue=0))
+    for fail_mono, want in ((False, [1]), (True, [1, 2])):
+        opened.clear()
+        rec = MicRecorder("headset")
+        got = []
+        rec.on_audio = got.append
+        rec.start()
+        audio = rec.stop()
+        assert opened == want
+        assert audio.size == 480 and abs(float(audio.mean()) - 0.25) < 0.01   # 30 ms at 16 kHz, mono
+
+
+def test_only_the_quicktalk_name_is_left():
+    """The app was renamed: no file in the project may carry the old name any more."""
+    root = Path(__file__).resolve().parent.parent
+    old = "dolm" + "etscher"        # spelled in two parts so this file doesn't match itself
+    hits = []
+    for p in root.rglob("*"):
+        if p.is_file() and not any(x in p.parts for x in ("__pycache__", ".git", ".pytest_cache", "dist", "build")):
+            if old in p.name.lower() or old in p.read_bytes().decode("utf-8", "ignore").lower():
+                hits.append(str(p.relative_to(root)))
+    assert not hits, hits
+
+
+def test_support_link_only_opens_the_sponsors_page(monkeypatch):
+    import webbrowser
+
+    from quicktalk import SPONSOR_URL
+    from quicktalk.tray import Tray
+
+    opened = []
+    monkeypatch.setattr(webbrowser, "open", opened.append)
+    Tray.open_sponsor()
+    assert opened == [SPONSOR_URL] and SPONSOR_URL == "https://github.com/sponsors/TsoupeisEleftherios"
+    funding = (Path(__file__).resolve().parent.parent / ".github" / "FUNDING.yml").read_text()
+    assert "github: TsoupeisEleftherios" in funding

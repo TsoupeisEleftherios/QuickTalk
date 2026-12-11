@@ -7,7 +7,10 @@ each under its own license:
 |---|---|
 | faster-whisper, CTranslate2 | MIT |
 | OpenAI Whisper models (downloaded on first use) | MIT |
-| ONNX Runtime, Silero VAD model (in faster-whisper) | MIT |
+| ONNX Runtime (DirectML build), Silero VAD model (in faster-whisper) | MIT |
+| DirectML (DirectML.dll, in the ONNX Runtime DirectML build) | Microsoft DirectML license (redistributable) |
+| Whisper ONNX models from huggingface.co/Xenova (only on AMD / Intel cards, downloaded on first use) | MIT / Apache-2.0 |
+| tkinterdnd2, tkdnd (drag and drop) | MIT / BSD-style |
 | tokenizers, huggingface_hub | Apache-2.0 |
 | PyAV / FFmpeg libraries | BSD-3-Clause / LGPL-2.1+ |
 | NumPy | BSD-3-Clause |

@@ -52,6 +52,9 @@ class Tray:
             Item("Names bigger", act({"type": "resize", "what": "name", "step": 2})),
             Item("Names smaller", act({"type": "resize", "what": "name", "step": -2})),
             Menu.SEPARATOR,
+            Item("Profile", Menu(self._profile_items)),
+            Item("Show test subtitles", act({"type": "sample"})),
+            Menu.SEPARATOR,
             Item(lambda item: f"Update to {self._update_version()}", act({"type": "open_settings", "tab": "advanced"}),
                  visible=lambda item: bool(self._update_version())),
             Item("Recent subtitles", act({"type": "open_recent"})),
@@ -59,9 +62,32 @@ class Tray:
             Item("Set up Discord names", act({"type": "open_settings", "tab": "discord"}),
                  visible=lambda item: self._discord_needs_setup()),
             Menu.SEPARATOR,
+            Item("Support QuickTalk ♥", lambda icon, item: self.open_sponsor()),
             Item("Quit QuickTalk", lambda icon, item: self.quit()),
         )
         self.icon = pystray.Icon("QuickTalk", self._img_on, "QuickTalk", self.menu)
+
+    @staticmethod
+    def open_sponsor() -> None:
+        """QuickTalk is free. This only opens the GitHub Sponsors page in your browser."""
+        import webbrowser
+
+        from . import SPONSOR_URL
+
+        webbrowser.open(SPONSOR_URL)
+
+    def _profile_items(self):
+        """Profile submenu: one tick per game profile, built fresh each time it opens."""
+        from pystray import Menu, MenuItem as Item
+
+        gp = getattr(self.runner, "game_profiles", None)
+        names = gp.names() if gp else []
+        put = self.runner.ui.put
+        items = [Item(n, (lambda name: lambda icon, item: put({"type": "load_profile", "name": name}))(n),
+                      checked=(lambda name: lambda item: gp.active == name)(n), radio=True) for n in names]
+        if not items:
+            items = [Item("No profiles yet", None, enabled=False)]
+        return items + [Menu.SEPARATOR, Item("Edit profiles...", lambda icon, item: put({"type": "open_settings", "tab": "profiles"}))]
 
     def _update_version(self) -> str:
         info = getattr(self.runner, "update_info", None)

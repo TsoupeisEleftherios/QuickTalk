@@ -16,7 +16,9 @@ datas = [(str(ROOT / "config.default.toml"), "."), (str(ROOT / "LICENSE"), "."),
 datas += collect_data_files("faster_whisper")   # the speech detector model (assets/*.onnx)
 datas += collect_data_files("sv_ttk")           # the settings window theme
 binaries = collect_dynamic_libs("ctranslate2")
-hidden = ["pystray._win32", "PIL._tkinter_finder", "webrtcvad", "sentencepiece", "psutil"]
+binaries += collect_dynamic_libs("onnxruntime")  # with onnxruntime-directml this brings DirectML.dll
+hidden = ["pystray._win32", "PIL._tkinter_finder", "webrtcvad", "sentencepiece", "psutil", "tkinterdnd2",
+          "quicktalk.dml", "quicktalk.talkback", "quicktalk.romanize"]
 for optional in ("proctap", "pyaudiowpatch"):    # Windows audio capture
     try:
         __import__(optional)

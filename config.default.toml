@@ -10,6 +10,8 @@ vocabulary = ""                # names and game words, e.g. "Jonas, Valorant, Sp
 
 [accuracy]
 preset = "auto"                # auto, fast, balanced, accurate, max
+processing = "auto"            # auto (best for your PC), gpu, split (GPU listens, CPU writes), cpu, dml (AMD / Intel card, experimental)
+short_window = true            # ~10 s of audio per sentence instead of 30 s: 3-4x less work, unsure ones redone
 live_preview = "off"           # grey text while they still talk: off = only finished sentences (fastest, least GPU), on
 cpu_threads = 4                # lower it if your game stutters
 
@@ -59,6 +61,17 @@ game_quality = "balanced"      # quality while gaming: balanced = Light, fast, a
 game_processes = []            # windowed games, e.g. ["League of Legends.exe"] (fullscreen ones are found anyway)
 park_when_idle = true          # free GPU memory when nobody talks / not in a voice channel / paused
 idle_minutes = 3
+
+[talkback]                     # say something in your friends' language
+enabled = false                # on: Discord asks once to also allow muting you (only mute, never deafen)
+hotkey = "ctrl+alt+t"          # press, speak, stop talking (or press again)
+my_language = "en"             # what you speak into the microphone ("auto" = detect)
+to_language = "auto"           # auto = what your friends speak
+show_seconds = 15              # how long the line to say stays on screen
+mute_discord = true            # mute you in Discord while you record, unmute when the line shows
+end_silence_ms = 900           # this much quiet = you finished
+max_seconds = 15               # longest recording
+mic = ""                       # part of the microphone name, empty = Windows default
 
 [fixes]                        # words it keeps getting wrong:  "wrong" = "right"
 # "change water" = "switch sides"

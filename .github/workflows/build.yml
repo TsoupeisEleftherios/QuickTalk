@@ -18,8 +18,8 @@ jobs:
     # the full test suite, including the fake Discord tests that need unix sockets
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
       - name: Install
@@ -32,14 +32,20 @@ jobs:
   windows:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
       - name: Install
         run: |
           python -m pip install "pip>=24,<26.2"
           python -m pip install -r requirements.txt -r requirements-dev.txt
+      - name: AMD / Intel graphics card support (DirectML)
+        # the same onnxruntime, built with DirectML: swapped in only for the Windows exe
+        run: |
+          python -m pip uninstall -y onnxruntime
+          python -m pip install "onnxruntime-directml==1.24.4"
+          python -c "import onnxruntime as o; p=o.get_available_providers(); print(p); assert 'DmlExecutionProvider' in p"
       - name: Tag matches the version in the code
         if: startsWith(github.ref, 'refs/tags/v')
         shell: pwsh
@@ -54,6 +60,7 @@ jobs:
         shell: pwsh
         run: |
           # imports everything the app needs from inside the exe, writes no files
+          $env:QUICKTALK_EXPECT_DML = "1"
           $p = Start-Process dist/QuickTalk/QuickTalk.exe -ArgumentList "selftest" -PassThru -Wait
           if ($p.ExitCode -ne 0) { throw "QuickTalk.exe selftest failed ($($p.ExitCode))" }
           # the release must contain no settings, logs or models of the build machine
@@ -66,7 +73,7 @@ jobs:
           $v = python -c "import quicktalk;print(quicktalk.__version__)"
           Compress-Archive -Path dist/QuickTalk -DestinationPath "dist/QuickTalk-$v-windows.zip"
           (Get-FileHash "dist/QuickTalk-$v-windows.zip" -Algorithm SHA256).Hash | Out-File "dist/QuickTalk-$v-windows.zip.sha256"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: QuickTalk-windows
           path: dist/QuickTalk-*-windows.zip*
@@ -78,9 +85,35 @@ jobs:
     permissions:
       contents: write   # only this job may create the release
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0   # the tags, to know which versions were already released
+      - name: Release notes from CHANGELOG.md
+        run: |
+          git tag > released_tags.txt
+          python3 - <<'PY'
+          import os, re
+          version = os.environ["GITHUB_REF_NAME"].lstrip("v")
+          released = {t.strip().lstrip("v") for t in open("released_tags.txt")} - {version}
+          text = open("CHANGELOG.md", encoding="utf-8").read()
+          sections = re.findall(r"^## (\S+)\s*$(.*?)(?=^## |\Z)", text, re.M | re.S)
+          parts, started = [], False
+          for ver, body in sections:
+              if ver == version:
+                  started = True
+                  parts.append(body.strip())
+              elif started:
+                  if ver in released:
+                      break  # everything older was in an earlier release
+                  parts.append("## Also in this release: " + ver + " (never released on its own)\n\n" + body.strip())
+          body = "\n\n".join(parts) if parts else "See CHANGELOG.md."
+          body += "\n\nDownload QuickTalk-" + version + "-windows.zip below. Check it with the .sha256 file next to it."
+          open("release_notes.md", "w", encoding="utf-8").write(body)
+          PY
+      - uses: actions/download-artifact@v6
         with:
           name: QuickTalk-windows
       - uses: softprops/action-gh-release@v2
         with:
+          body_path: release_notes.md
           files: QuickTalk-*-windows.zip*

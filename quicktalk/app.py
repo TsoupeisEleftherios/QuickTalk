@@ -90,6 +90,27 @@ class Engine:
         finally:
             self.starting = False
 
+    def _try_directml(self, cfg, proc):
+        """AMD / Intel graphics card through DirectML, or None (then the processor is used)."""
+        from . import dml
+
+        card = dml.auto_card() if proc == "auto" else "your graphics card"
+        if not card:
+            return None
+        if not dml.available():
+            self.status("AMD / Intel graphics card support isn't in this copy (pip install onnxruntime-directml). "
+                        "Using the processor.")
+            return None
+        model = resolved_model(cfg, False)  # Balanced (small) unless you picked a quality
+        self.status(f"Loading speech model '{model}' for {card} (DirectML, experimental)...")
+        try:
+            return dml.DmlTranscriber(model, os.path.join(cfg.paths.models, "onnx"),
+                                      allow_download=cfg.privacy.allow_model_downloads, status=self.status)
+        except Exception as exc:
+            log.warning("DirectML failed: %s", exc, exc_info=True)
+            self.status(f"The AMD / Intel graphics card didn't work ({str(exc)[:80]}). Using the processor.")
+            return None
+
     def _start_inner(self) -> None:
         cfg = self.cfg
         from .stt import Transcriber, has_cuda
@@ -98,20 +119,29 @@ class Engine:
         gpu = has_cuda() if cfg.accuracy.device in ("auto", "cuda") else False
         model = resolved_model(cfg, gpu)
         self.status(f"Loading speech model '{model}'...")
-        self.stt = Transcriber(
-            model, cfg.accuracy.device, cfg.accuracy.compute_type, cfg.accuracy.cpu_threads,
-            download_root=os.path.join(cfg.paths.models, "whisper"),
-            allow_download=cfg.privacy.allow_model_downloads, status=self.status,
-            cpu_model=resolved_model(cfg, False),  # if the GPU fails, use the CPU-sized model
-        )
+        proc = cfg.accuracy.get("processing", "auto")
+        self.stt = None
+        if proc == "dml" or (proc == "auto" and not gpu and cfg.accuracy.device == "auto"):
+            self.stt = self._try_directml(cfg, proc)  # AMD / Intel graphics card
+        if self.stt is None:
+            self.stt = Transcriber(
+                model, "cpu" if proc == "dml" else cfg.accuracy.device, cfg.accuracy.compute_type, cfg.accuracy.cpu_threads,
+                download_root=os.path.join(cfg.paths.models, "whisper"),
+                allow_download=cfg.privacy.allow_model_downloads, status=self.status,
+                cpu_model=resolved_model(cfg, False),  # if the GPU fails, use the CPU-sized model
+                processing="split" if proc == "split" else ("cpu" if proc in ("cpu", "dml") else "gpu"),
+                short_window=bool(cfg.accuracy.get("short_window", True)),
+            )
         model = self.stt.model_name
-        self.normal_model = model
+        self.normal_model, self.normal_proc = model, self.stt.processing
         if self.stt.device == "cuda" and not cfg.accuracy.model:
             from .config import PRESET_MODELS
 
             self.game_model = PRESET_MODELS.get(cfg.gaming.game_quality, model)
         else:
             self.game_model = model  # CPU: already the light model, nothing to switch
+        # while gaming: "auto" and "split" let the processor write, so the GPU stays free
+        self.game_proc = "split" if (self.stt.device == "cuda" and proc in ("auto", "split")) else self.normal_proc
         engine = resolved_engine(cfg)
         translator = make_translator(engine, cfg)
         if engine == "local":
@@ -151,17 +181,10 @@ class Engine:
         elif d.names:
             self._on_discord_status("Discord names: not set up yet. Tray icon > Settings > Discord names")
 
-        if cfg.speak.enabled:
-            from .speak import VoiceReplies
-            from .translate import make_translator as mk
+        if cfg.talkback.enabled:
+            from .talkback import TalkBack
 
-            try:
-                self.voice = VoiceReplies(cfg, self.stt, mk(cfg.speak.engine, cfg), self.emit, self.suppress)
-                self.voice.start()
-            except ImportError as exc:  # optional packages, see requirements-voice.txt
-                self.voice = None
-                self.emit({"type": "error", "text": f"Voice replies need extra packages ({exc.name}). They are only "
-                                                    "available when running from source (requirements-voice.txt)."})
+            self.voice = TalkBack(self)
 
         th = threading.Thread(target=self._loop, name="engine", daemon=True)
         th.start()
@@ -217,6 +240,7 @@ class Engine:
         self.watcher = DiscordVoiceWatcher(
             d.client_id, get_client_secret(self.cfg), d.redirect_uri, TokenStore(enabled=d.remember_login),
             on_speaking=self._on_speaking, on_members=self._on_members, on_status=self._on_discord_status,
+            write_voice=bool(self.cfg.talkback.enabled and self.cfg.talkback.mute_discord),
         )
         self.watcher.start()
 
@@ -356,35 +380,57 @@ class Engine:
 
         threading.Thread(target=run, name="gpu-job", daemon=True).start()
 
+    def apply_live(self, cfg) -> None:
+        """Changes that don't need a restart (word fixes, gaming): no gap in the subtitles,
+        no Discord reconnect. Used when a game profile is loaded mid-game."""
+        self.cfg = cfg
+        if self.pipeline is not None:
+            self.pipeline.fixes = {k: v for k, v in dict(cfg.get("fixes", {})).items() if k.strip()}
+        if self.stt is not None and self.stt.device == "cuda" and not cfg.accuracy.model:
+            from .config import PRESET_MODELS
+
+            self.game_model = PRESET_MODELS.get(cfg.gaming.game_quality, self.normal_model)
+            proc = cfg.accuracy.get("processing", "auto")
+            self.game_proc = "split" if proc in ("auto", "split") else self.normal_proc
+        self._switch_failed.clear()
+
     def _wake_quietly(self) -> None:
         if self.stt is not None and self.stt.parked:
             self.stt.wake()
 
-    def _switch_to(self, name: str, gaming: bool) -> None:
+    def _switch_to(self, want: tuple, gaming: bool) -> None:
+        name, proc = want
         try:
-            changed = self.stt.switch(name)
+            changed = self.stt.configure(name, proc)
         except Exception as exc:
             # e.g. the model can't be downloaded right now: don't retry every 2 seconds
-            self._switch_failed[name] = time.monotonic()
-            log.warning("could not switch to '%s': %s", name, exc)
+            self._switch_failed[want] = time.monotonic()
+            log.warning("could not switch to '%s' (%s): %s", name, proc, exc)
             return
+        if (self.stt.model_name, self.stt.processing) != want:
+            self._switch_failed[want] = time.monotonic()  # e.g. split mode wasn't possible
         if changed:
-            self.status(("Game mode: lighter speech model while you play" if gaming
-                         else "Desktop: back to the more accurate speech model") + f" ('{name}')")
+            where = {"split": "graphics card listens, processor writes", "gpu": "graphics card"}.get(self.stt.processing, "")
+            self.status(("Game mode: lighter on your GPU while you play" if gaming
+                         else "Desktop: back to full speed and accuracy") + f" ('{name}', {where})")
 
     def _gaming_tick(self, now: float) -> None:
         g = self.cfg.gaming
         stt = self.stt
-        if stt is None or stt.device != "cuda":
+        if stt is None:
             return
-        # 1. automatic game mode
-        if g.auto_game_mode and self.game_model != self.normal_model:
-            from .gaming import game_in_front
+        # 1. automatic game mode (graphics card only: on the processor there is nothing to move)
+        normal, game = (self.normal_model, self.normal_proc), (self.game_model, self.game_proc)
+        if stt.device == "cuda":
+            if g.auto_game_mode and normal != game:
+                from .gaming import game_in_front
 
-            self.game.update(game_in_front(g.game_processes), now)
-            want = self.game_model if self.game.active else self.normal_model
+                self.game.update(game_in_front(g.game_processes), now)
+            else:
+                self.game.active = False  # game mode turned off (or nothing to change): normal setup
+            want = game if self.game.active else normal
             failed = self._switch_failed.get(want)
-            if stt.model_name != want and not (failed and now - failed < 300):
+            if (stt.model_name, stt.processing) != want and not (failed and now - failed < 300):
                 # checked every tick, so a busy moment just means "next time"
                 self._gpu_job(lambda: self._switch_to(want, self.game.active))
         # 2. Discord voice channel: joined = get the model ready, left = free the GPU soon
@@ -400,17 +446,18 @@ class Engine:
         # 3. park the model (free GPU memory) when it won't be needed for a while
         if g.park_when_idle and not stt.parked:
             names_known = bool(w and w.connected.is_set())
-            reason = None
-            if self.paused and self._paused_at and now - self._paused_at > 10:
+            reason, full = None, False
+            if names_known and not in_call and now - self._left_call_at > 30:
+                reason, full = "not in a voice channel", True
+            elif self.paused and self._paused_at and now - self._paused_at > 10:
                 reason = "paused"
-            elif names_known and not in_call and now - self._left_call_at > 30:
-                reason = "not in a voice channel"
             elif now - self._last_speech > float(g.idle_minutes) * 60:
                 reason = "nobody talked for a while"
             if reason:
-                def park(reason=reason):
-                    if stt.park():
-                        self.status(f"GPU memory freed ({reason}). The model comes back by itself.")
+                def park(reason=reason, full=full):
+                    if stt.park(full=full):
+                        what = "Memory freed" if full else "GPU memory freed"
+                        self.status(f"{what} ({reason}). The model comes back by itself.")
                 self._gpu_job(park)
 
     def _check_source(self) -> None:

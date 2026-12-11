@@ -8,4 +8,5 @@ Pillow>=10.0
 sv-ttk>=2.6
 proc-tap>=1.1; sys_platform == "win32"
 PyAudioWPatch>=0.2.12; sys_platform == "win32"
-# The experimental voice replies need more packages (about 80 MB): install-voice.bat adds them.
+tkinterdnd2>=0.4                # drag and drop of profile files
+# AMD / Intel graphics cards (Windows): pip uninstall -y onnxruntime && pip install onnxruntime-directml

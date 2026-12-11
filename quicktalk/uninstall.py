@@ -82,7 +82,7 @@ def tray_entries(folder: Path) -> list[str]:
                             except OSError:
                                 return ""
                         exe, tip = val("ExecutablePath"), val("InitialTooltip")
-                    if (exe and _under(exe, folder)) or tip.startswith(("QuickTalk", "Dolmetscher")):
+                    if (exe and _under(exe, folder)) or tip.startswith("QuickTalk"):
                         keys.append(root + "\\" + sub)
                 except OSError:
                     continue
@@ -122,6 +122,10 @@ def plan(folder: Path | None = None) -> list[str]:
         steps.append(f"your Discord login and app secret (cancelled with Discord, then deleted): {t}")
     if tray_entries(folder):
         steps.append("the tray icon entry Windows remembers")
+    from . import autostart
+
+    if autostart.is_enabled():
+        steps.append("starting with Windows")
     if firewall_rules(folder):
         steps.append("QuickTalk's firewall rules (Windows asks for admin for this one step)")
     steps.append(f"the QuickTalk folder with the program, models, GPU files, friends and logs: {folder}")
@@ -145,6 +149,14 @@ def run(cfg, folder: Path | None = None) -> list[str]:
     if WIN:
         import winreg
 
+        from . import autostart
+
+        if autostart.is_enabled():
+            try:
+                autostart.set_enabled(False)
+                done.append("QuickTalk no longer starts with Windows.")
+            except OSError:
+                pass
         for key in tray_entries(folder):
             try:
                 winreg.DeleteKey(winreg.HKEY_CURRENT_USER, key)

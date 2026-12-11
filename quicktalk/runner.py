@@ -30,6 +30,7 @@ log = logging.getLogger("quicktalk")
 
 # settings that only change how subtitles look: no engine restart needed
 LOOK_ONLY = {"overlay", "hotkeys", "app"}
+LIVE = LOOK_ONLY | {"fixes", "gaming"}  # applied without restarting the speech engine
 
 
 _MUTEX = None
@@ -98,7 +99,20 @@ class Runner:
         self.hotkeys = Hotkeys()
         set_low_priority(bool(self.cfg.app.low_priority))
         self.profiles = FriendProfiles(profiles_path(self.path), remember=bool(self.cfg.app.remember_friends))
+        from .game_profiles import AutoSwitch, GameProfiles
+
+        self.game_profiles = GameProfiles(profiles_path(self.path).parent / "game_profiles.json")
+        self.autoswitch = AutoSwitch(self.game_profiles, lambda name, why: self.ui.put(
+            {"type": "load_profile", "name": name, "why": why, "auto": True}))
+        self._quiet_apply = False
+        self._running_check = 0.0
         self._migrate_secret()
+        try:
+            from .autostart import keep_path_current
+
+            keep_path_current()  # the folder may have been moved or updated
+        except Exception:
+            pass
 
     def _migrate_secret(self) -> None:
         """Older versions kept the Client Secret in config.toml. Move it to encrypted storage."""
@@ -217,8 +231,12 @@ class Runner:
         pipe = getattr(eng, "pipeline", None) if eng else None
         if stt is None or pipe is None:
             return "Starting..." if eng else ""
-        where = "NVIDIA GPU" if stt.device == "cuda" else "CPU"
-        text = f"Now: '{stt.model_name}' model on the {where}."
+        where = {"split": "split: graphics card listens, processor writes", "gpu": "graphics card",
+                 "cpu": "processor", "dml": "AMD / Intel graphics card (DirectML, experimental)"}.get(getattr(stt, "processing", ""), "CPU" if stt.device == "cpu" else "graphics card")
+        text = f"Now: '{stt.model_name}' model, {where}."
+        st = getattr(stt, "stats", None)
+        if st and st.get("short"):
+            text += f" Short window on ({st['full_retry']} of {st['short']} sentences needed the full one)."
         if getattr(getattr(eng, "game", None), "active", False):
             text += " Game mode is on."
         if getattr(stt, "parked", False):
@@ -269,6 +287,66 @@ class Runner:
         changed = self.reload_now()
         if not (changed - LOOK_ONLY) and self.engine:
             self.engine.retry_discord()  # nothing else changed: just one new login attempt
+
+    # ------------------------------------------------------------ game profiles
+    def load_profile(self, name: str, why: str = "", auto: bool = False) -> bool:
+        """Apply a game profile now (from the tray, the settings, or a game coming to the front)."""
+        from .game_profiles import BEFORE
+
+        label = "your previous settings" if name == BEFORE else f"'{name}'"
+        try:
+            self.game_profiles.apply(name, self.path, self.profiles,
+                                     remember_before=auto and name != BEFORE and self.game_profiles.active is None)
+        except Exception as exc:
+            self.overlay.show_status(f"Profile {label} couldn't be loaded: {exc}", 8)
+            log.warning("profile %s: %s", label, exc)
+            return False
+        self._quiet_apply = True
+        changed = self.reload_now()
+        note = ("Back to your previous settings" if name == BEFORE else f"Profile {label} loaded") + (f" ({why})" if why else "")
+        if changed - LIVE:
+            note += ", restarting the translator..."
+        self.overlay.show_status(note, 5)
+        if self.tray:
+            self.tray.refresh()
+        try:
+            if self.settings and self.settings.root.winfo_exists():
+                self.settings.reload_from_disk()
+        except Exception:
+            pass
+        return True
+
+    def _profiles_tick(self) -> None:
+        """Every 3 s: is a game with its own profile in front? (Only asks Windows which
+        program is in front, and every 15 s whether the auto-loaded game still runs.)"""
+        if self._quitting:
+            return
+        try:
+            from .gaming import foreground_exe
+
+            exe, is_game = foreground_exe(self.cfg.gaming.get("game_processes", []))
+            now = time.monotonic()
+            running = None
+            if self.autoswitch.auto_loaded and now - self._running_check > 15:
+                self._running_check = now
+                running = _running_exes()
+            self.autoswitch.tick(exe, is_game, running, now)
+        except Exception:
+            log.exception("profile check failed")
+        finally:
+            if not self._quitting:
+                self.root.after(3000, self._profiles_tick)
+
+    def show_sample(self) -> None:
+        """Test subtitles: see position, sizes and colors without anyone talking."""
+        friends = [(f.get("alias") or f["name"], f["color"]) for _uid, f in self.profiles.all()[:3]]
+        while len(friends) < 3:
+            from .profiles import PALETTE
+
+            friends.append((["Jonas", "Lena", "Mats"][len(friends)], PALETTE[len(friends) % len(PALETTE)]))
+        lines = ["Push B, they are all on the roof!", "Wait for me, I'm reloading.", "Nice shot! One left, he's low."]
+        self.overlay.replay([(("sample", i), (time.time(), who, text, color))
+                             for i, ((who, color), text) in enumerate(zip(friends, lines))])
 
     def reload_now(self, force_restart: bool = False) -> set:
         changed = self._check_config(force=True)
@@ -357,11 +435,8 @@ class Runner:
             ("unmute", h.get("unmute_all", ""), lambda: put({"type": "unmute_all"})),
             ("quit", h.quit, lambda: put({"type": "quit"})),
         ]
-        if self.cfg.speak.enabled:  # experimental voice replies
-            s = self.cfg.speak
-            pairs.append(("voice reply", s.hotkey, lambda: self.engine and self.engine.voice and self.engine.voice.on_record_key()))
-            pairs.append(("cancel voice reply", s.cancel_hotkey,
-                          lambda: self.engine and self.engine.voice and self.engine.voice.on_cancel_key()))
+        if self.cfg.talkback.enabled:  # say something in your friends' language
+            pairs.append(("talk-back", self.cfg.talkback.hotkey, lambda: put({"type": "talkback"})))
         binds, problems = {}, []
         for what, combo, cb in pairs:
             key = (combo or "").strip().lower()
@@ -410,19 +485,30 @@ class Runner:
             self.overlay.show_status(f"Settings not applied, config.toml has a problem: {exc}", 12)
             return set()
         changed = {k for k in new if new[k] != self.cfg.get(k)}
+        live = LIVE
+        if "talkback" in changed:
+            # only turning it on/off or the Discord mute changes what Discord must allow (restart),
+            # the hotkey, languages and times apply right away
+            old_tb, new_tb = dict(self.cfg.get("talkback", {})), dict(new.get("talkback", {}))
+            if all(old_tb.get(k) == new_tb.get(k) for k in ("enabled", "mute_discord")):
+                live = LIVE | {"talkback"}
         self.cfg = new
         self.profiles.remember = bool(new.app.remember_friends)
         set_low_priority(bool(new.app.low_priority))
         self.overlay.apply_config(new)
-        if changed & {"hotkeys", "speak"}:
+        if changed & {"hotkeys", "talkback"}:
             self._hotkeys()
         if self.tray:
             self.tray.refresh()
-        if changed - LOOK_ONLY:
+        if changed - live:
             self.overlay.show_status("Settings changed, restarting...", 4)
             self._restart_engine()
         elif changed:
-            self.overlay.show_status("Settings applied", 3)
+            if changed & {"fixes", "gaming", "talkback"} and self.engine:
+                self.engine.apply_live(new)
+            if not self._quiet_apply:
+                self.overlay.show_status("Settings applied", 3)
+        self._quiet_apply = False
         return changed
 
     def _watch(self) -> None:
@@ -471,6 +557,16 @@ class Runner:
                 self.tray.refresh()
         elif t == "open_recent":
             self.open_recent()
+        elif t == "talkback":
+            voice = getattr(self.engine, "voice", None) if self.engine else None
+            if voice is not None:
+                voice.trigger()
+            else:
+                self.overlay.show_status("Talk-back is off: Settings > Advanced > Talk-back.", 5)
+        elif t == "load_profile":
+            self.load_profile(ev["name"], ev.get("why", ""), auto=bool(ev.get("auto")))
+        elif t == "sample":
+            self.show_sample()
         elif t == "replay":
             self.overlay.replay(list(self.history.items())[-3:])
         elif t == "mute_last":
@@ -489,6 +585,9 @@ class Runner:
             self.overlay.handle(ev)
             if t == "final" and not ev.get("mine"):
                 self._remember_line(ev)
+            elif t == "talkback" and ev.get("say"):  # in Recent subtitles too, to say it again later
+                self._remember_line({"id": ("talkback", time.time()), "text": ev["say"] + (
+                    f"   ({ev['sounds']})" if ev.get("sounds") else ""), "speakers": ["You, to say"], "color": "#FFD166"})
             if t == "error":
                 say(f"! {ev['text']}")
             elif t == "discord":
@@ -524,6 +623,7 @@ class Runner:
         self.root.after(40, self._pump)
         self.root.after(2000, self._watch)
         self.root.after(20_000, self._update_check)
+        self.root.after(3000, self._profiles_tick)
         try:
             self.root.mainloop()
         except KeyboardInterrupt:
@@ -550,6 +650,16 @@ class Runner:
 
 def _pretty(combo: str) -> str:
     return "+".join(p.strip().title().replace("Page Up", "PgUp").replace("Page Down", "PgDn") for p in combo.split("+"))
+
+
+def _running_exes() -> set[str]:
+    """Names of running programs (lowercase), to see if a game has closed."""
+    try:
+        import psutil
+
+        return {(p.info.get("name") or "").lower() for p in psutil.process_iter(["name"])}
+    except Exception:
+        return set()
 
 
 def say(text: str) -> None:

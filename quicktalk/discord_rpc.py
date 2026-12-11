@@ -9,6 +9,7 @@ your own free app in the Discord Developer Portal (see README).
 from __future__ import annotations
 
 import json
+import queue
 import logging
 import os
 import socket
@@ -26,6 +27,7 @@ log = logging.getLogger(__name__)
 
 OP_HANDSHAKE, OP_FRAME, OP_CLOSE, OP_PING, OP_PONG = range(5)
 SCOPES = ["rpc", "rpc.voice.read"]
+WRITE_SCOPE = "rpc.voice.write"     # only asked for when you turn on talk-back (to mute you)
 TOKEN_URL = "https://discord.com/api/oauth2/token"
 
 
@@ -38,9 +40,18 @@ class AuthError(Exception):
     so Discord's authorize popup can't repeat."""
 
 
-# The only commands this client will ever send. All of them only read or log in:
-# QuickTalk can't change your Discord settings, voice, messages or anything else.
-ALLOWED_COMMANDS = {"AUTHORIZE", "AUTHENTICATE", "SUBSCRIBE", "UNSUBSCRIBE", "GET_SELECTED_VOICE_CHANNEL", "GET_CHANNEL"}
+# The only commands this client will ever send. They read, log in, and (only with talk-back
+# turned on) mute or unmute your own microphone. QuickTalk can't change anything else:
+# no messages, no other settings, nobody else's voice.
+ALLOWED_COMMANDS = {"AUTHORIZE", "AUTHENTICATE", "SUBSCRIBE", "UNSUBSCRIBE", "GET_SELECTED_VOICE_CHANNEL", "GET_CHANNEL",
+                    "GET_VOICE_SETTINGS", "SET_VOICE_SETTINGS"}
+
+
+def _check_command(cmd: str, args: dict) -> None:
+    if cmd not in ALLOWED_COMMANDS:
+        raise PermissionError(f"QuickTalk never sends {cmd} to Discord")
+    if cmd == "SET_VOICE_SETTINGS" and (set(args) != {"mute"} or not isinstance(args["mute"], bool)):
+        raise PermissionError("QuickTalk only ever changes 'mute' in your voice settings")
 
 PORTAL = "discord.com/developers/applications"
 
@@ -159,13 +170,7 @@ def open_transport(paths: list[str] | None = None):
 def data_dir() -> Path:
     """%APPDATA%\\QuickTalk: the only place outside the program folder we write to."""
     base = Path(os.environ.get("APPDATA") or Path.home() / ".config")
-    new, old = base / "QuickTalk", base / "Dolmetscher"
-    if not new.exists() and old.is_dir():
-        try:  # the app was called Dolmetscher before: keep the saved login
-            old.rename(new)
-        except OSError:
-            return old
-    return new
+    return base / "QuickTalk"
 
 
 class TokenStore:
@@ -341,7 +346,7 @@ class DiscordVoiceWatcher(threading.Thread):
 
     def __init__(self, client_id: str, client_secret: str, redirect_uri: str = "http://localhost",
                  token_store: TokenStore | None = None, on_speaking=None, on_members=None, on_status=None,
-                 paths: list[str] | None = None, oauth_post=_oauth_post):
+                 paths: list[str] | None = None, oauth_post=_oauth_post, write_voice: bool = False):
         super().__init__(name="discord-rpc", daemon=True)
         self.client_id = str(client_id).strip()
         self.client_secret = client_secret.strip()
@@ -355,6 +360,9 @@ class DiscordVoiceWatcher(threading.Thread):
         self.paths = paths
         self._oauth_post = oauth_post
         self._halt = threading.Event()  # not "_stop": threading.Thread uses that name itself (breaks on Python 3.12)
+        self.scopes = SCOPES + ([WRITE_SCOPE] if write_voice else [])
+        self.can_mute = False           # Discord gave us the mute permission
+        self._calls: "queue.Queue" = queue.Queue()
         self._t = None
         self.self_id: str | None = None
         self.channel_id: str | None = None
@@ -385,8 +393,7 @@ class DiscordVoiceWatcher(threading.Thread):
             time.sleep(0.01)
 
     def _request(self, cmd: str, args: dict | None = None, evt: str | None = None, timeout: float = 10) -> dict:
-        if cmd not in ALLOWED_COMMANDS:
-            raise PermissionError(f"QuickTalk never sends {cmd} to Discord")
+        _check_command(cmd, args or {})
         nonce = str(uuid.uuid4())
         payload = {"cmd": cmd, "args": args or {}, "nonce": nonce}
         if evt:
@@ -406,8 +413,16 @@ class DiscordVoiceWatcher(threading.Thread):
         raise TimeoutError(f"Discord did not answer {cmd}")
 
     # -- auth
+    def _has_scopes(self, tok: dict | None) -> bool:
+        if not tok:
+            return False
+        have = set(str(tok.get("scope", "")).split())
+        return set(self.scopes) <= have if have else self.scopes == SCOPES  # old tokens: read-only
+
     def _access_token(self) -> str:
         tok = self.tokens.load()
+        if tok and not self._has_scopes(tok):
+            tok = None  # talk-back was turned on: Discord has to OK the mute permission once
         if tok and tok.get("expires_at", 0) > time.time():
             return tok["access_token"]
         if tok and tok.get("refresh_token"):
@@ -420,10 +435,11 @@ class DiscordVoiceWatcher(threading.Thread):
                 return tok["access_token"]
             except Exception as exc:
                 log.info("token refresh failed (%s), asking again", exc)
-        self.on_status("Discord: click Authorize in the Discord popup (asked once)")
+        self.on_status("Discord: click Authorize in the Discord popup (asked once)" if WRITE_SCOPE not in self.scopes else
+                       "Discord: click Authorize in the Discord popup, it now also lets QuickTalk mute you for talk-back")
         # No redirect_uri here: over IPC Discord refuses it and uses the app's saved redirect instead.
         try:
-            code = self._request("AUTHORIZE", {"client_id": self.client_id, "scopes": SCOPES, "response_type": "code"},
+            code = self._request("AUTHORIZE", {"client_id": self.client_id, "scopes": self.scopes, "response_type": "code"},
                                  timeout=180)["code"]
         except (RPCError, TimeoutError) as exc:
             raise AuthError(str(exc)) from None
@@ -463,6 +479,8 @@ class DiscordVoiceWatcher(threading.Thread):
                 self.tokens.clear()
                 raise AuthError(str(exc2)) from None
         self.self_id = str((auth.get("user") or {}).get("id"))
+        granted = auth.get("scopes")
+        self.can_mute = WRITE_SCOPE in (granted if isinstance(granted, list) else self.scopes)
         self._request("SUBSCRIBE", {}, evt="VOICE_CHANNEL_SELECT")
         chan = self._request("GET_SELECTED_VOICE_CHANNEL")
         self._switch_channel(chan or None)
@@ -491,6 +509,41 @@ class DiscordVoiceWatcher(threading.Thread):
         else:
             self.on_status("Discord: connected, not in a voice channel")
         self.on_members(dict(self.members))
+
+    # -- commands from other threads (talk-back), sent from this thread
+    def call(self, cmd: str, args: dict | None = None, timeout: float = 4.0) -> dict:
+        """Send one command and wait for Discord's answer (any thread)."""
+        _check_command(cmd, args or {})
+        if not self.connected.is_set():
+            raise ConnectionError("not connected to Discord")
+        done, box = threading.Event(), {}
+        self._calls.put((cmd, args or {}, done, box))
+        if not done.wait(timeout):
+            raise TimeoutError(f"Discord did not answer {cmd}")
+        if "error" in box:
+            raise box["error"]
+        return box.get("result") or {}
+
+    def _serve_calls(self) -> None:
+        while True:
+            try:
+                cmd, args, done, box = self._calls.get_nowait()
+            except queue.Empty:
+                return
+            try:
+                box["result"] = self._request(cmd, args, timeout=3)
+            except Exception as exc:
+                box["error"] = exc
+            finally:
+                done.set()
+
+    def is_muted(self) -> bool:
+        return bool(self.call("GET_VOICE_SETTINGS").get("mute"))
+
+    def set_mute(self, mute: bool) -> None:
+        if not self.can_mute:
+            raise PermissionError("Discord hasn't allowed QuickTalk to mute you yet")
+        self.call("SET_VOICE_SETTINGS", {"mute": bool(mute)})
 
     def _dispatch(self, msg: dict) -> None:
         evt, data = msg.get("evt"), msg.get("data") or {}
@@ -522,9 +575,10 @@ class DiscordVoiceWatcher(threading.Thread):
                 backoff = 2
                 self._said_offline = False
                 while not self._halt.is_set():
-                    msg = self._recv(0.5)
+                    msg = self._recv(0.1 if not self._calls.empty() else 0.5)
                     if msg is not None:
                         self._dispatch(msg)
+                    self._serve_calls()
                     if self._pending_channel is not False:
                         pending, self._pending_channel = self._pending_channel, False
                         self._switch_channel(pending)

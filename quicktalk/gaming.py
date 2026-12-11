@@ -14,7 +14,7 @@ WIN = sys.platform == "win32"
 # windows that cover the screen but aren't games
 SHELL_CLASSES = {"Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "Windows.UI.Core.CoreWindow",
                  "ApplicationFrameWindow", "XamlExplorerHostIslandWindow", "TopLevelWindowForOverflowXamlIsland"}
-NOT_GAMES = {"explorer.exe", "quicktalk.exe", "dolmetscher.exe", "python.exe", "pythonw.exe", "discord.exe",
+NOT_GAMES = {"explorer.exe", "quicktalk.exe", "python.exe", "pythonw.exe", "discord.exe",
              "chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe", "vlc.exe", "mpc-hc64.exe",
              "code.exe", "devenv.exe", "powerpnt.exe", "taskmgr.exe", "searchhost.exe", "lockapp.exe"}
 
@@ -69,6 +69,19 @@ def looks_like_game(name: str, cls: str, full: bool, extra: list[str] | tuple = 
     if not full or cls in SHELL_CLASSES or name in NOT_GAMES:
         return False
     return True
+
+
+def foreground_exe(extra: list[str] | tuple = ()) -> tuple[str | None, bool]:
+    """(program name of the window in front, does it look like a game)."""
+    if not WIN:
+        return None, False
+    try:
+        info = _foreground_info()
+    except Exception:
+        return None, False
+    if not info:
+        return None, False
+    return info[0] or None, looks_like_game(*info, extra=extra)
 
 
 def game_in_front(extra: list[str] | tuple = ()) -> bool:

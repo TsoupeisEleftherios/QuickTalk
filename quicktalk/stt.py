@@ -80,12 +80,43 @@ def has_cuda() -> bool:
 
 
 _MODEL_CACHE: dict = {}
+FULL_FRAMES = 3000                  # Whisper's normal 30 second window (100 frames a second)
+SPLIT_THREADS = 2                   # processor threads for the writing part in split mode
+PROCESSING = ("gpu", "split", "cpu")
+
+
+def window_frames(seconds: float) -> int:
+    """How much audio the model looks at for a clip of `seconds`.
+
+    Whisper always pads to 30 seconds, so a 2 second sentence costs as much as a 30 second
+    one. We give it the clip plus a few seconds of silence after it (it needs to "hear" the
+    end), at least 10 seconds: about 3 to 4 times less work, with the same result."""
+    import math
+
+    window = max(10.0, min(30.0, math.ceil(seconds + max(3.0, seconds * 0.5))))
+    return int(window * 100) // 2 * 2
+
+
+def max_tokens(seconds: float) -> int:
+    """A cap on how much text one clip can produce. Normal speech gives about 4 tokens a
+    second, so this never cuts real speech, but it stops the rare endless loop
+    ("100% 100% 100% ...") that would keep the GPU busy for a second or more."""
+    return int(min(220, 24 + seconds * 12))
 
 
 class Transcriber:
+    """faster-whisper with three ways to share the work:
+
+    gpu    everything on the graphics card (fastest)
+    split  the graphics card "listens" (one short burst per sentence), the processor
+           "writes" the text on 2 threads. The writing part is what keeps a graphics
+           card busy (it makes many tiny steps), so this is the lightest on the GPU.
+    cpu    everything on the processor (no graphics card use at all)
+    """
+
     def __init__(self, model: str, device: str = "auto", compute_type: str = "auto", cpu_threads: int = 4,
                  download_root: str | None = None, allow_download: bool = True, status=None,
-                 cpu_model: str | None = None):
+                 cpu_model: str | None = None, processing: str = "gpu", short_window: bool = True):
         """cpu_model: smaller model to use if we end up on the CPU (None = same model)."""
         self.model_name = model
         self.cpu_model = cpu_model or model
@@ -93,25 +124,37 @@ class Transcriber:
         self.download_root = download_root
         self.allow_download = allow_download
         self.status = status or (lambda s: None)
+        self.short_window = short_window
         self._lock = threading.Lock()
-        self.parked = False             # weights moved off the GPU to free its memory
-        self._spare: dict = {}          # other models kept in normal memory for quick switching
+        self._frames: int | None = None  # window for the clip being worked on
+        self.parked = False              # model unloaded to free memory, comes back by itself
+        self.decoder = None              # the processor copy that writes the text (split mode)
+        self.stats = {"short": 0, "full_retry": 0}
+        if processing == "cpu":
+            device = "cpu"
         self.device, self.compute_type = self._pick_device(device, compute_type)
         if self.device == "cpu":
             self.model_name = self.cpu_model
-        self.model = self._load(self.device, self.compute_type)
+        self.processing = "cpu" if self.device == "cpu" else ("split" if processing == "split" else "gpu")
+        self.model = self._load(self.model_name, self.device, self.compute_type, self.cpu_threads)
+        self._hook(self.model, self.model, to_cpu=False)
         if self.device == "cuda":
             try:
                 self._warmup()
             except Exception as exc:  # missing cuDNN/cuBLAS DLLs show up here
                 self._to_cpu(exc)
+                return
+            if self.processing == "split":
+                self._start_split()
 
+    # ------------------------------------------------------------ loading
     def _to_cpu(self, exc) -> None:
         log.warning("GPU failed (%s). Switching to CPU.", exc)
         self.status(f"GPU failed ({str(exc)[:80]}), switched to CPU. Settings > Basics > Add GPU support can fix it.")
-        self.device, self.compute_type = "cpu", "int8"
+        self.device, self.compute_type, self.processing, self.decoder = "cpu", "int8", "cpu", None
         self.model_name = self.cpu_model
-        self.model = self._load("cpu", "int8")
+        self.model = self._load(self.model_name, "cpu", "int8", self.cpu_threads)
+        self._hook(self.model, self.model, to_cpu=False)
 
     def _pick_device(self, device: str, compute_type: str) -> tuple[str, str]:
         if device in ("auto", "cuda"):
@@ -121,43 +164,79 @@ class Transcriber:
             if not ok and why != "no NVIDIA GPU":
                 self.status(why)
             device = "cuda" if ok else "cpu"
-        if compute_type == "auto":
+        if compute_type == "auto" or (device == "cpu" and "float16" in compute_type):
             # int8_float16 keeps VRAM low, which matters with a game running
             compute_type = "int8_float16" if device == "cuda" else "int8"
         return device, compute_type
 
-    def _load(self, device: str, compute_type: str):
+    def _load(self, name: str, device: str, compute_type: str, threads: int):
         from faster_whisper import WhisperModel
 
-        key = (self.model_name, device, compute_type, self.cpu_threads)
+        key = (name, device, compute_type, threads)
         if key in _MODEL_CACHE:
             model = _MODEL_CACHE.pop(key)
             _MODEL_CACHE[key] = model  # most recently used last
             ct2 = getattr(model, "model", None)
             if ct2 is not None and hasattr(ct2, "model_is_loaded") and not ct2.model_is_loaded:
-                ct2.load_model()  # it was parked by an earlier run
+                ct2.load_model()  # it was unloaded by an earlier run
             return model
-        kwargs = dict(device=device, compute_type=compute_type, cpu_threads=self.cpu_threads, download_root=self.download_root)
+        kwargs = dict(device=device, compute_type=compute_type, cpu_threads=threads, download_root=self.download_root)
         try:
-            model = WhisperModel(self.model_name, local_files_only=True, **kwargs)
+            model = WhisperModel(name, local_files_only=True, **kwargs)
         except Exception:
             if not self.allow_download:
-                raise RuntimeError(f"Whisper model '{self.model_name}' is not downloaded and downloads are disabled")
-            self.status(f"Downloading speech model '{self.model_name}' (one time)...")
-            model = WhisperModel(self.model_name, **kwargs)
-        log.info("Whisper '%s' ready on %s (%s)", self.model_name, device, compute_type)
+                raise RuntimeError(f"Whisper model '{name}' is not downloaded and downloads are disabled")
+            self.status(f"Downloading speech model '{name}' (one time)...")
+            model = WhisperModel(name, **kwargs)
+        log.info("Whisper '%s' ready on %s (%s, %d threads)", name, device, compute_type, threads)
         _MODEL_CACHE[key] = model
-        while len(_MODEL_CACHE) > 2:  # e.g. the normal and the game mode model, never more
-            _MODEL_CACHE.pop(next(iter(_MODEL_CACHE)))
+        in_use = {id(getattr(self, "model", None)), id(getattr(self, "decoder", None)), id(model)}
+        for old_key in list(_MODEL_CACHE)[:-3]:  # keep at most 3 (main, processor copy, one more)
+            if id(_MODEL_CACHE[old_key]) not in in_use:
+                _free(_MODEL_CACHE.pop(old_key))
         return model
 
-    def _warmup(self) -> None:
+    def _hook(self, wm, encoder_wm, to_cpu: bool) -> None:
+        """Make `wm` use our short window, and (split mode) the graphics card copy's encoder.
+        faster-whisper always pads to 30 seconds before encoding: we cut that back here."""
+        try:
+            from faster_whisper.transcribe import get_ctranslate2_storage
+        except Exception:  # very old faster-whisper: leave it as it is
+            return
+
+        def encode(features, _enc=encoder_wm, _to_cpu=to_cpu):
+            if features.ndim == 2:
+                features = np.expand_dims(features, 0)
+            frames = self._frames
+            if frames and features.shape[-1] > frames:
+                features = np.ascontiguousarray(features[..., :frames])
+            return _enc.model.encode(get_ctranslate2_storage(features), to_cpu=_to_cpu)
+
+        wm.encode = encode
+
+    def _start_split(self) -> None:
+        """Load the processor copy (same model files, nothing to download) and test it."""
+        try:
+            self.decoder = self._load(self.model_name, "cpu", "int8", SPLIT_THREADS)
+            self._hook(self.decoder, self.model, to_cpu=True)
+            self._warmup(self.decoder)
+            self.processing = "split"
+        except Exception as exc:
+            log.warning("split mode not possible (%s), using the graphics card only", exc)
+            self.decoder, self.processing = None, "gpu"
+
+    def _warmup(self, wm=None) -> None:
         # Must really run the model: on silence the speech filter would skip it
         # and a missing GPU library would only show up later, mid-game.
         noise = (np.random.default_rng(0).standard_normal(16000) * 0.05).astype(np.float32)
-        segments, _ = self.model.transcribe(noise, language="en", beam_size=1, vad_filter=False,
-                                            without_timestamps=True, condition_on_previous_text=False)
-        list(segments)
+        self._frames = window_frames(1.0) if self.short_window else None
+        try:
+            segments, _ = (wm or self.model).transcribe(noise, language="en", beam_size=1, vad_filter=False,
+                                                        without_timestamps=True, condition_on_previous_text=False,
+                                                        max_new_tokens=8)
+            list(segments)
+        finally:
+            self._frames = None
 
     def _guarded(self, fn):
         """Run fn(); if the GPU breaks at runtime, switch to CPU and run it again."""
@@ -172,23 +251,33 @@ class Transcriber:
                     return fn()
             raise
 
-    # ------------------------------------------------------------ GPU memory
+    # ------------------------------------------------------------ memory: park, wake, switch
     def _ct2(self, model=None):
         return getattr(model or self.model, "model", None)
 
-    def park(self) -> bool:
-        """Move the model off the GPU (into normal memory), freeing GPU memory for games.
-        The next subtitle brings it back by itself in a fraction of a second."""
+    def park(self, full: bool = True) -> bool:
+        """Free memory while nobody needs the model. The next subtitle brings it back by itself.
+
+        full=False: only the graphics card memory (weights wait in normal memory, back in a
+                    fraction of a second), for a quiet moment in a call or a pause
+        full=True:  everything (GPU and normal memory), back in about a second, for when
+                    you're not in a voice channel at all"""
         with self._lock:
-            if self.parked or self.device != "cuda":
+            if self.parked:
                 return False
-            m = self._ct2()
-            if m is None or not hasattr(m, "unload_model"):
-                return False
-            m.unload_model(to_cpu=True)
-            self.parked = True
-            log.info("model parked, GPU memory freed")
-            return True
+            done = False
+            for wm in (self.model, self.decoder):
+                m = self._ct2(wm) if wm is not None else None
+                on_gpu = wm is self.model and self.device == "cuda"
+                if not full and not on_gpu:
+                    continue  # light park: processor copies stay ready
+                if m is not None and hasattr(m, "unload_model") and getattr(m, "model_is_loaded", True):
+                    m.unload_model(to_cpu=not full)
+                    done = True
+            self.parked = done
+            if done:
+                log.info("model unloaded, memory freed")
+            return done
 
     def wake(self) -> None:
         with self._lock:
@@ -196,46 +285,61 @@ class Transcriber:
 
     def _wake_locked(self) -> None:
         if self.parked:
-            m = self._ct2()
-            if m is not None and not m.model_is_loaded:
-                m.load_model()
+            for wm in (self.model, self.decoder):
+                m = self._ct2(wm) if wm is not None else None
+                if m is not None and not getattr(m, "model_is_loaded", True):
+                    m.load_model()
             self.parked = False
-            log.info("model back on the GPU")
+            log.info("model loaded again")
 
     def switch(self, model_name: str) -> bool:
-        """Use another model size (game mode). The one we leave is parked in normal memory,
-        so switching back later is quick and the GPU only ever holds one model."""
-        if model_name == self.model_name or self.device != "cuda":
+        return self.configure(model_name, self.processing)
+
+    def configure(self, model_name: str, processing: str) -> bool:
+        """Change model size and/or where it runs (game mode). Loads the new setup first
+        (the old one keeps working meanwhile), then swaps, then frees the old one."""
+        if self.device != "cuda":
+            return False  # processor only: nothing to move
+        processing = "split" if processing == "split" else "gpu"
+        if (model_name, processing) == (self.model_name, self.processing):
             return False
-        new = self._spare.pop(model_name, None)
-        if new is None:
-            old_name = self.model_name
-            self.model_name = model_name  # _load caches under the current name
+        new = self.model if model_name == self.model_name else self._load(model_name, "cuda", self.compute_type, self.cpu_threads)
+        dec = None
+        if processing == "split":
             try:
-                new = self._load(self.device, self.compute_type)
-            finally:
-                self.model_name = old_name
+                dec = self._load(model_name, "cpu", "int8", SPLIT_THREADS)
+            except Exception as exc:
+                log.warning("split mode not possible (%s)", exc)
+                processing = "gpu"
         with self._lock:
-            old, old_name, was_parked = self.model, self.model_name, self.parked
-            m_new = self._ct2(new)
-            if m_new is not None and hasattr(m_new, "model_is_loaded") and not m_new.model_is_loaded:
-                m_new.load_model()
-            m_old = self._ct2(old)
-            if m_old is not None and hasattr(m_old, "unload_model") and (not hasattr(m_old, "model_is_loaded") or m_old.model_is_loaded):
-                m_old.unload_model(to_cpu=True)
-            self._spare = {old_name: old}  # at most one spare: memory stays bounded
-            self.model, self.model_name, self.parked = new, model_name, False
-            if was_parked and m_new is not None and hasattr(m_new, "unload_model"):
-                m_new.unload_model(to_cpu=True)  # stay off the GPU until someone talks
-                self.parked = True
-        log.info("switched to '%s'", model_name)
+            was_parked = self.parked
+            old, old_dec = self.model, self.decoder
+            for wm in (new, dec):
+                m = self._ct2(wm) if wm is not None else None
+                if m is not None and not getattr(m, "model_is_loaded", True):
+                    m.load_model()
+            self._hook(new, new, to_cpu=False)
+            if dec is not None:
+                self._hook(dec, new, to_cpu=True)
+            self.model, self.decoder, self.model_name, self.processing, self.parked = new, dec, model_name, processing, False
+            for wm in (old, old_dec):  # free what isn't used anymore (not just moved elsewhere)
+                if wm is not None and wm is not new and wm is not dec:
+                    _free(wm)
+        if was_parked:
+            self.park(full=False)  # stay off the GPU until someone talks
+        log.info("now: '%s', %s", model_name, processing)
         return True
 
+    # ------------------------------------------------------------ work
     def detect(self, audio16k: np.ndarray, allowed: list[str] | None = None) -> tuple[str, float]:
         """Most likely language, limited to `allowed` (None = any)."""
         with self._lock:
             self._wake_locked()
-            _lang, _prob, all_probs = self._guarded(lambda: self.model.detect_language(audio16k[: 16000 * 30]))
+            self._frames = window_frames(min(30.0, audio16k.size / 16000)) if self.short_window else None
+            try:
+                _lang, _prob, all_probs = self._guarded(lambda: self.model.detect_language(audio16k[: 16000 * 30]))
+            finally:
+                self._frames = None
         for code, prob in all_probs:
             if not allowed or code in allowed:
                 return code, prob
@@ -251,7 +355,24 @@ class Transcriber:
             return self._guarded(lambda: self._transcribe(audio16k, language, task, hotwords, fast, prompt))
 
     def _transcribe(self, audio16k, language, task, hotwords, fast, prompt=None) -> str:
-        segments, _info = self.model.transcribe(
+        seconds = min(30.0, audio16k.size / 16000)
+        if self.short_window:
+            self._frames = window_frames(seconds)
+            try:
+                text, unsure = self._run(audio16k, language, task, hotwords, fast, prompt, seconds)
+            finally:
+                self._frames = None
+            self.stats["short"] += 1
+            if not unsure or fast:
+                return text
+            # the model wasn't sure with the short window: one more try with the full 30 seconds
+            self.stats["full_retry"] += 1
+        text, _unsure = self._run(audio16k, language, task, hotwords, fast, prompt, seconds)
+        return text
+
+    def _run(self, audio16k, language, task, hotwords, fast, prompt, seconds) -> tuple[str, bool]:
+        wm = self.decoder if (self.processing == "split" and self.decoder is not None) else self.model
+        segments, _info = wm.transcribe(
             audio16k,
             language=language or None,
             task=task,
@@ -262,19 +383,32 @@ class Transcriber:
             without_timestamps=True,
             no_speech_threshold=0.6,
             log_prob_threshold=-1.0,
-            # one retry at most when the first try looks wrong: each retry is GPU work again
+            # one retry at most when the first try looks wrong: each retry is work again
             temperature=0.0 if fast else [0.0, 0.5],
+            max_new_tokens=max_tokens(seconds),
             hotwords=hotwords or None,
             initial_prompt=prompt or None,
         )
-        parts = []
+        parts, unsure = [], False
         for seg in segments:
             if seg.no_speech_prob > 0.6 and seg.avg_logprob < -0.8:
                 continue
+            if seg.avg_logprob < -1.0 or getattr(seg, "compression_ratio", 0) > 2.4:
+                unsure = True
             text = collapse_repeats(seg.text.strip())
             if not text or is_hallucination(text) or is_junk_tail(text, seg.no_speech_prob, seg.avg_logprob):
                 continue
             if parts and _norm(text) == _norm(parts[-1]):
                 continue  # same piece twice in a row
             parts.append(text)
-        return collapse_repeats(" ".join(parts).strip())
+        return collapse_repeats(" ".join(parts).strip()), unsure
+
+
+def _free(wm) -> None:
+    """Really give the memory back (GPU and normal), not just move it."""
+    m = getattr(wm, "model", None)
+    try:
+        if m is not None and hasattr(m, "unload_model") and getattr(m, "model_is_loaded", True):
+            m.unload_model(to_cpu=False)
+    except Exception:
+        pass

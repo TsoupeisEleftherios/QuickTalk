@@ -20,6 +20,7 @@ OTHER = {"id": "901", "name": "Chill", "voice_states": [{"nick": "Max", "user": 
 
 class FakeDiscord:
     def __init__(self, path, expected_token="tok-1", authorize_error=None):
+        self.mute, self.voice_args = False, []
         self.path = path
         self.expected_token = expected_token
         self.authorize_error = authorize_error  # e.g. the real 'Missing "redirect_uri"' refusal
@@ -95,7 +96,14 @@ class FakeDiscord:
                     if args["access_token"] != self.expected_token:
                         self._send(1, {"cmd": cmd, "evt": "ERROR", "nonce": nonce, "data": {"code": 4009, "message": "Invalid token"}})
                         continue
-                    reply = {"user": {"id": "1", "username": "me"}}
+                    scopes = self.authorize_args[-1]["scopes"] if self.authorize_args else ["rpc", "rpc.voice.read"]
+                    reply = {"user": {"id": "1", "username": "me"}, "scopes": scopes}
+                elif cmd == "GET_VOICE_SETTINGS":
+                    reply = {"mute": self.mute, "deaf": False}
+                elif cmd == "SET_VOICE_SETTINGS":
+                    self.voice_args.append(args)
+                    self.mute = bool(args.get("mute", self.mute))
+                    reply = {"mute": self.mute, "deaf": False}
                 elif cmd == "GET_SELECTED_VOICE_CHANNEL":
                     reply = CHANNEL
                 elif cmd == "GET_CHANNEL":

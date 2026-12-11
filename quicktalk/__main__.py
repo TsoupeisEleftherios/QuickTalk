@@ -121,12 +121,13 @@ def cmd_devices(cfg) -> None:
     except Exception as exc:
         print(f"(loopback list unavailable: {exc})")
     try:
-        import sounddevice as sd
+        from .talkback import list_microphones
 
-        print("\nMicrophones / outputs (only for voice replies):")
-        print(sd.query_devices())
-    except Exception:
-        pass
+        print("\nMicrophones (for talk-back):")
+        for name in list_microphones():
+            print(f"  {name}")
+    except Exception as exc:
+        print(f"(microphone list unavailable: {exc})")
 
 
 def cmd_setup(cfg) -> None:
@@ -151,16 +152,6 @@ def cmd_setup(cfg) -> None:
                 lt.install(src, cfg.languages.translate_to)
     else:
         print("  not needed, Whisper translates into English itself")
-    if cfg.speak.enabled and cfg.speak.tts == "piper":
-        import subprocess
-        from pathlib import Path
-
-        voice = Path(cfg.speak.piper_voice)
-        if not voice.exists():
-            voice.parent.mkdir(parents=True, exist_ok=True)
-            for module in ("piper_tts.download_voices", "piper.download_voices"):
-                if subprocess.call([sys.executable, "-m", module, voice.stem, "--download-dir", str(voice.parent)]) == 0:
-                    break
     print("\nModels ready.")
 
 
@@ -182,7 +173,10 @@ def selftest() -> int:
 
     problems = []
     mods = ["tkinter", "numpy", "ctranslate2", "faster_whisper", "sentencepiece", "webrtcvad", "pystray", "PIL",
-            "psutil", "sv_ttk", "quicktalk.runner", "quicktalk.gui", "quicktalk.app", "quicktalk.pipeline"]
+            "psutil", "sv_ttk", "quicktalk.runner", "quicktalk.gui", "quicktalk.app", "quicktalk.pipeline",
+            "quicktalk.game_profiles", "quicktalk.autostart", "quicktalk.updater", "quicktalk.gpu_install",
+            "quicktalk.uninstall", "quicktalk.gaming", "quicktalk.talkback", "quicktalk.romanize", "quicktalk.dml",
+            "onnxruntime", "tokenizers", "tkinterdnd2"]
     if sys.platform == "win32":
         mods += ["proctap", "pyaudiowpatch", "pystray._win32"]
     for m in mods:
@@ -202,6 +196,31 @@ def selftest() -> int:
 
         if not bundled("config.default.toml").exists():
             problems.append("config.default.toml missing")
+        import tkinterdnd2
+
+        if not any((Path(tkinterdnd2.__file__).parent / "tkdnd").iterdir()):
+            problems.append("drag and drop files missing")
+        try:
+            import tkinter as tk
+
+            root = tk.Tk()
+            root.withdraw()
+        except Exception:
+            root = None  # no screen to open a window on: skip this one
+        if root is not None:
+            try:
+                from tkinterdnd2 import TkinterDnD
+
+                TkinterDnD._require(root)
+            except Exception as exc:
+                problems.append(f"drag and drop doesn't load: {exc}")
+            finally:
+                root.destroy()
+        if sys.platform == "win32" and os.environ.get("QUICKTALK_EXPECT_DML") == "1":
+            import onnxruntime
+
+            if "DmlExecutionProvider" not in onnxruntime.get_available_providers():
+                problems.append("DirectML (AMD / Intel graphics cards) missing: " + ", ".join(onnxruntime.get_available_providers()))
     except Exception as exc:
         problems.append(str(exc))
     report = "selftest ok" if not problems else "selftest FAILED:\n" + "\n".join(problems)

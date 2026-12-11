@@ -199,6 +199,27 @@ class Overlay:
             self.show_status("No subtitles yet.", 3)
         self.dirty = True
 
+    def show_talkback(self, ev: dict) -> None:
+        """Talk-back: the line to say, its plain-letter spelling, and what you said."""
+        now = time.time()
+        seconds = float(ev.get("seconds") or 15)
+        rows = [("Say", ev.get("say"), "#FFD166")]
+        if ev.get("sounds"):
+            rows.append(("Sounds like", ev["sounds"], "#9AD0FF"))
+        if ev.get("said"):
+            rows.append(("You said", ev["said"], "#A0A6B0"))
+        for key in [k for k in self.entries if isinstance(k, tuple) and k[:1] == ("talkback",)]:
+            del self.entries[key]
+        for i, (who, text, color) in enumerate(rows):
+            if text:
+                self.entries[("talkback", i)] = {"speakers": [who], "color_key": who, "color": color, "text": text,
+                                                "original": None, "partial": False, "mine": False, "t": now,
+                                                "seconds": seconds}
+        while len(self.entries) > max(int(self.cfg.max_lines), len(rows)):
+            self.entries.popitem(last=False)
+        self.show_status(None)
+        self.dirty = True
+
     def forget_speaker(self, names: list[str]) -> None:
         """Muted friend: take their lines off the screen right away."""
         for key in [k for k, e in self.entries.items() if set(e["speakers"]) & set(names)]:
@@ -229,6 +250,8 @@ class Overlay:
             if ev["id"] in self.entries and self.entries[ev["id"]]["partial"]:
                 del self.entries[ev["id"]]
                 self.dirty = True
+        elif kind == "talkback":
+            self.show_talkback(ev)
         elif kind in ("status", "discord", "hint", "error") and ev.get("text"):
             if self.cfg.show_status or kind == "error" or ev.get("overlay"):
                 self.show_status(ev["text"], ev.get("seconds") or (12 if kind in ("error", "hint", "discord") else 6))
@@ -290,6 +313,8 @@ class Overlay:
         Automatic (seconds_visible = 0): about reading speed, 3 to 9 seconds."""
         if e["partial"]:
             return 3.0
+        if e.get("seconds"):
+            return float(e["seconds"])
         if e.get("replay"):
             return 6.0
         fixed = float(self.cfg.seconds_visible or 0)

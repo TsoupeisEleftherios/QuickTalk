@@ -20,6 +20,8 @@ DEFAULTS: dict = {
         "device": "auto",           # auto, cuda, cpu
         "compute_type": "auto",
         "cpu_threads": 4,
+        "processing": "auto",       # auto | gpu | split (GPU listens, CPU writes) | cpu | dml (AMD / Intel, experimental)
+        "short_window": True,       # let the model look at ~10 s instead of always 30 s (3-4x less work, same text)
         "live_preview": "off",      # grey text while they talk: off (only finished sentences, least GPU), on, auto (GPU only)
         "preview_interval": 0.9,
     },
@@ -39,7 +41,7 @@ DEFAULTS: dict = {
     "aliases": {},                  # "xX_Sniper_Xx" = "Max"
     "overlay": {
         "enabled": True,
-        "position": "bottom",       # bottom or top
+        "position": "bottom",       # bottom, top, bottom-left, bottom-right, top-left, top-right
         "text_size": 24,            # subtitle text
         "name_size": 22,            # speaker names
         "original_size": 15,        # their own words (when show_original is on)
@@ -91,23 +93,16 @@ DEFAULTS: dict = {
         "min_speech_s": 0.35,
         "line_piece_s": 2.5,        # long talk shows up in pieces of about this length (cut at pauses)
     },
-    "speak": {
-        "enabled": False,           # experimental voice replies, see README
-        "hotkey": "f9",
-        "cancel_hotkey": "f10",
-        "source_language": "en",
-        "target_language": "de",
-        "engine": "local",
-        "output": "friends",
-        "mic_device": "",
-        "cable_device": "CABLE Input",
-        "monitor": True,
-        "tts": "piper",
-        "piper_voice": "voices/de_DE-thorsten-medium.onnx",
-        "sapi_voice": "Hedda",
-        "copy_to_clipboard": True,
-        "max_record_seconds": 30,
-        "discord_mute_keybind": "",
+    "talkback": {
+        "enabled": False,           # say something in your friends' language (hotkey, see README)
+        "hotkey": "ctrl+alt+t",
+        "my_language": "en",        # what you speak into the microphone ("auto" = detect)
+        "to_language": "auto",      # auto = what your friends speak (first language on Basics)
+        "show_seconds": 15,         # how long the line to say stays on screen
+        "mute_discord": True,       # mute your mic in Discord while you record (needs one extra Discord OK)
+        "end_silence_ms": 900,      # this much quiet after you spoke = you're done
+        "max_seconds": 15,
+        "mic": "",                  # part of the microphone's name, empty = Windows' default
     },
     "app": {
         "welcome_shown": False,     # settings open once on the very first start
@@ -216,6 +211,8 @@ def validate(cfg) -> None:
         raise ValueError("accuracy.preset must be auto, fast, balanced, accurate or max")
     if not 1.5 <= float(cfg.timing.line_piece_s) <= 12:
         raise ValueError("timing.line_piece_s must be between 1.5 and 12 seconds")
+    if cfg.accuracy.processing not in ("auto", "gpu", "split", "cpu", "dml"):
+        raise ValueError("accuracy.processing must be auto, gpu, split, cpu or dml")
     if cfg.accuracy.live_preview not in ("auto", "on", "off"):
         raise ValueError("accuracy.live_preview must be off, on or auto")
     if cfg.gaming.game_quality not in PRESET_MODELS:
@@ -230,8 +227,13 @@ def validate(cfg) -> None:
         raise ValueError("overlay.position must be one of: " + ", ".join(POSITIONS))
     if cfg.audio.source not in ("discord", "system"):
         raise ValueError("audio.source must be 'discord' or 'system'")
-    if cfg.speak.enabled and cfg.speak.output not in ("friends", "me", "text"):
-        raise ValueError("speak.output must be friends, me or text")
+    tb = cfg.talkback
+    if not 3 <= float(tb.show_seconds) <= 120:
+        raise ValueError("talkback.show_seconds must be between 3 and 120")
+    if not 300 <= int(tb.end_silence_ms) <= 3000:
+        raise ValueError("talkback.end_silence_ms must be between 300 and 3000")
+    if not 3 <= float(tb.max_seconds) <= 60:
+        raise ValueError("talkback.max_seconds must be between 3 and 60")
 
 
 # ------------------------------------------------------------------ saving
