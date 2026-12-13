@@ -3,6 +3,33 @@
 The text under each version is also what GitHub shows on its release page, and what QuickTalk
 shows when it offers that update.
 
+## 0.7.1
+
+### Fixed
+- **Talk-back "HTTP Error 403: Forbidden".** The server with the offline translation models (argos-net.com) refuses Python's default way of asking. QuickTalk now asks the way Argos Translate's own app does, retries, tries every mirror, and if the download is still blocked, tells you the link to download in your browser and where to put the file (`models\mt`), from where it's picked up without the internet.
+- Talk-back now downloads its translation model in the background as soon as it's turned on, not at your first press in the middle of a game.
+- **Lag when sharing the work with the processor and RAM.** *Automatic* now keeps everything on the graphics card, also while a game runs. Split mode is only used if you pick it.
+- **Stutter when someone talked after a break.** During short breaks the model no longer moves from the graphics card to RAM and back. It stays ready on the card (using no GPU time while nobody talks) and is only freed when you leave the voice channel.
+- **Worse subtitles while gaming.** Game mode switched to the small model when a game was in front, exactly when you need it. The medium model (Accurate) is now used everywhere, games included. Light (small) is still there as a choice. If you never changed "Quality while gaming", the update moves it to Accurate for you.
+
+### Better translations
+- **Whole sentences instead of pieces.** Long talk still shows up in pieces every 2.5 seconds, but each time a piece arrives, the friend's whole sentence (up to 14 seconds) is heard and translated again, and the line is replaced. German puts the verb at the very end, so a piece alone often came out wrong. A short pause from the same person (up to about a second) also continues the same sentence instead of starting a new, context-free one.
+- **Cleaner sound.** Discord's 48 kHz audio was brought down to 16 kHz by averaging every 3 samples. That let the hiss of "s", "sch" and "f" fold back into the voice as noise, and Whisper misheard words. A proper filter now keeps the voice band untouched (flat up to 6 kHz) and blocks everything above 8.5 kHz by more than 50 dB. Same for 44.1 kHz devices and your microphone in talk-back.
+- **Better word choices on the graphics card.** Finished sentences are decoded with 4 beams instead of 2. On a graphics card that's one batch, so almost no extra time.
+- **Names recognised.** The names of the people in your voice channel are now hints for Whisper by themselves (on top of your own word list), so names come out right and don't get "translated".
+- Discord's own audio is captured with a better resampler setting.
+
+### Changed
+- Settings > Basics shows what QuickTalk hears: "only Discord (game sounds can't get in)", or a warning if the Discord-only capture didn't start and everything your PC plays is heard.
+- AMD / Intel cards use the medium model by default too (about 1.5 GB download once).
+- Quality labels are clearer: Accurate (medium model, recommended) and Light (small model, noticeably less accurate).
+
+### Performance
+- No more moving the model between graphics card and RAM: no RAM spikes, no stutter when the first person talks again.
+- No processor sharing by default: the processor stays free for your game.
+- Re-hearing a growing sentence costs little: the short listening window already looks at 10 seconds minimum, so a sentence up to about 6 seconds costs the same as one piece.
+- The new audio filter takes about 0.1 ms per 30 ms of sound (well under 1% of one core).
+
 ## 0.7.0
 
 ### Added

@@ -376,7 +376,9 @@ class Transcriber:
             audio16k,
             language=language or None,
             task=task,
-            beam_size=1 if fast else 2,  # 2 is ~30% faster than 4 for nearly the same result
+            # on the graphics card more beams cost almost nothing (one batch) and pick better
+            # words; on the processor every beam is real work, so 2 there
+            beam_size=1 if fast else (4 if self.device == "cuda" and wm is self.model else 2),
             vad_filter=True,
             vad_parameters={"min_silence_duration_ms": 300},
             condition_on_previous_text=False,

@@ -234,6 +234,13 @@ class Runner:
         where = {"split": "split: graphics card listens, processor writes", "gpu": "graphics card",
                  "cpu": "processor", "dml": "AMD / Intel graphics card (DirectML, experimental)"}.get(getattr(stt, "processing", ""), "CPU" if stt.device == "cpu" else "graphics card")
         text = f"Now: '{stt.model_name}' model, {where}."
+        src = getattr(eng, "source", None)
+        if src is not None:
+            if getattr(src, "kind", "") == "discord":
+                text += " Hearing: only Discord (game sounds can't get in)."
+            else:
+                text += (" Hearing: everything your PC plays, game sounds included (Discord-only capture "
+                         "didn't start, restart QuickTalk with Discord open).")
         st = getattr(stt, "stats", None)
         if st and st.get("short"):
             text += f" Short window on ({st['full_retry']} of {st['short']} sentences needed the full one)."

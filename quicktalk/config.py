@@ -20,7 +20,7 @@ DEFAULTS: dict = {
         "device": "auto",           # auto, cuda, cpu
         "compute_type": "auto",
         "cpu_threads": 4,
-        "processing": "auto",       # auto | gpu | split (GPU listens, CPU writes) | cpu | dml (AMD / Intel, experimental)
+        "processing": "auto",       # auto (graphics card only) | gpu | split (GPU listens, CPU writes) | cpu | dml (AMD / Intel)
         "short_window": True,       # let the model look at ~10 s instead of always 30 s (3-4x less work, same text)
         "live_preview": "off",      # grey text while they talk: off (only finished sentences, least GPU), on, auto (GPU only)
         "preview_interval": 0.9,
@@ -69,7 +69,7 @@ DEFAULTS: dict = {
     },
     "gaming": {
         "auto_game_mode": True,     # a game in front: switch to game_quality, back on the desktop
-        "game_quality": "balanced", # balanced = Light (small model, about 3x less GPU work)
+        "game_quality": "accurate", # accurate = same medium model as the desktop (balanced = small, lighter but worse)
         "game_processes": [],       # windowed games to treat as games, e.g. ["League of Legends.exe"]
         "park_when_idle": True,     # free GPU memory when nobody talks / you're not in a voice channel
         "idle_minutes": 3,
@@ -356,6 +356,10 @@ MIGRATIONS = {
     ],
     5: [
         ("timing", "post_roll_s", 0.3, 0.2),   # Discord's "stopped talking" already comes after the last word
+    ],
+    6: [
+        # the small model while gaming cost too much accuracy: the medium one everywhere now
+        ("gaming", "game_quality", "balanced", "accurate"),
     ],
 }
 CONFIG_VERSION = max(MIGRATIONS)

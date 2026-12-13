@@ -16,7 +16,7 @@ import time
 
 import numpy as np
 
-from .audio_util import int16_bytes_to_float, resample, to_mono
+from .audio_util import StreamResampler, int16_bytes_to_float, to_mono
 
 log = logging.getLogger(__name__)
 
@@ -25,23 +25,17 @@ DISCORD_NAMES = ("discord.exe", "discordptb.exe", "discordcanary.exe", "discordd
 
 
 class Downsampler:
-    """Streams audio down to 16 kHz without losing samples between chunks
-    (leftovers are kept for the next chunk instead of dropped)."""
+    """Streams audio down to 16 kHz with a proper anti-alias filter, no samples lost
+    between chunks (see audio_util.StreamResampler)."""
 
     def __init__(self, src_rate: int, dst_rate: int = RATE):
-        self.src, self.dst = src_rate, dst_rate
-        self._rest = np.zeros(0, dtype=np.float32)
+        self.src, self.dst = int(src_rate), int(dst_rate)
+        self._r = StreamResampler(self.src, self.dst) if self.src != self.dst else None
 
     def __call__(self, mono: np.ndarray) -> np.ndarray:
-        if self.src == self.dst:
-            return mono
-        if self.src % self.dst == 0:
-            f = self.src // self.dst
-            data = np.concatenate([self._rest, mono]) if self._rest.size else mono
-            usable = data.size - data.size % f
-            self._rest = data[usable:].copy()
-            return data[:usable].reshape(-1, f).mean(axis=1).astype(np.float32)
-        return resample(mono, self.src, self.dst)
+        if self._r is None:
+            return mono.astype(np.float32, copy=False)
+        return self._r(mono)
 
 
 class AudioRing:
@@ -144,7 +138,7 @@ class DiscordSource:
             stereo = np.frombuffer(pcm[:usable], dtype=np.float32).reshape(-1, 2)
             self.ring.push(down(to_mono(stereo)), now)
 
-        self._tap = ProcessAudioCapture(self.pid, on_data=on_data, resample_quality="fast")
+        self._tap = ProcessAudioCapture(self.pid, on_data=on_data, resample_quality="medium")
         self._tap.start()
         self.description = f"Discord only (pid {self.pid})"
         log.info("Audio source: %s", self.description)

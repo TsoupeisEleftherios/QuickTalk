@@ -35,11 +35,12 @@ Leave everything else in the Developer Portal alone: no bot, no token, no intent
 
 ## Made for gaming
 
-- **Lines grow while they talk.** Long talk is cut at short pauses (a breath) about every 2.5 seconds and each piece is added to that friend's line as soon as it's ready. Text already on screen never changes.
+- **Lines grow while they talk, and get better as they grow.** Long talk is cut at short pauses (a breath) about every 2.5 seconds so text keeps coming. Every time a piece arrives, QuickTalk hears that friend's whole sentence again (up to 14 seconds) and replaces the line with the new translation. A piece on its own often translates badly (German puts the verb at the very end), the whole sentence translates right. A short pause from the same person (up to about a second) also continues the same line.
 - **Friend colors.** Every friend gets their own color, remembered by Discord ID. Change colors, short names and languages on the **Friends** tab.
 - **Don't translate someone.** Discord names tab > *In your voice channel now*: untick a music bot or a friend who speaks your language. They're skipped before any GPU work.
-- **Game mode.** When a game is in front (fullscreen or borderless), QuickTalk switches to a lighter speech model, and back to the accurate one on the desktop. Windowed games: add their `.exe` name in Settings > Advanced.
-- **GPU memory freed when idle.** When you leave the voice channel, pause, or nobody talks for 3 minutes, the model moves off the GPU. It comes back by itself in a fraction of a second.
+- **Same accuracy in games.** QuickTalk keeps the accurate (medium) model on the graphics card while you play. If your GPU is weak you can still pick a lighter *Quality while gaming* in Settings > Advanced, and add windowed games' `.exe` names there.
+- **Only Discord is heard.** QuickTalk records Discord's own sound, never your game, music or YouTube. Settings > Basics says "Hearing: only Discord". If it ever says "everything your PC plays", restart QuickTalk with Discord open.
+- **GPU memory freed when you leave the call.** During short breaks the model stays ready on the graphics card (it uses no GPU time while nobody talks). When you leave the voice channel it's freed, and it comes back by itself when you join.
 - **Missed a line?** Ctrl+Alt+R shows the last 3 again. Tray > **Recent subtitles** shows the last 40 (kept in memory only).
 - **Word fixes.** Settings > Advanced > Word fixes: `wrong = right`, one per line, for words it keeps getting wrong.
 - **Position.** Bottom, top, or any corner, so subtitles stay clear of your map, chat or health bar.
@@ -56,6 +57,8 @@ Settings > Advanced > **Use talk-back**. Then, in a game:
    **Say:** Ich heiße Lefteris
    **Sounds like:** Ich heisse Lefteris
 4. You're unmuted at that moment, so you can say it right away. The line stays on screen for 15 seconds (*Show the line for* in the same section).
+
+Into English, Whisper translates by itself. Into other languages (German, Greek, ...) talk-back uses an offline translation model of about 100 MB, downloaded once from argos-net.com as soon as talk-back is on, so the first press doesn't have to wait. If that download is blocked on your network, QuickTalk shows the file's link: download it in your browser and put it into the `models\mt` folder, it's picked up from there.
 
 "Translate it into" follows your friends' language from Basics, or pick one. The plain-letter version is shown for languages with umlauts, accents or another alphabet (German, Greek, Russian, French, Spanish, ...). If you were already muted, QuickTalk leaves you muted. If anything goes wrong while you're muted, you're unmuted anyway, also after a crash (on the next start).
 
@@ -96,11 +99,13 @@ Settings > Basics shows live which model runs, where, and how quickly subtitles 
 QuickTalk keeps the work per sentence as small as it can:
 
 - **Short listening window.** Whisper normally works on 30 seconds of audio for every sentence, even a 2 second one. QuickTalk gives it the sentence plus a few seconds (at least 10): 3 to 4 times less work for the same text. When the model isn't sure about a sentence, that one sentence is done again with the full 30 seconds.
-- **Split mode.** Turning sound into text has two halves: "listening" (one big step) and "writing" (many tiny steps, one per word piece). The writing is what keeps a graphics card busy in short bursts. In split mode the graphics card only listens, and 2 processor cores write. The GPU load per sentence drops to a short blip.
-- **Runs on** (Basics): *Automatic* picks what your PC has: an NVIDIA card (split mode while a game is in front), an AMD Radeon or Intel Arc card, or the processor. *NVIDIA graphics card only* is the fastest. *Split* is the lightest on the GPU. *Processor only* never touches the GPU.
-- **AMD and Intel graphics cards (experimental).** QuickTalk.exe runs Whisper on them through DirectML (Microsoft's DirectX 12 compute, Windows 10 1903 or newer). The model is downloaded once (Balanced: about 500 MB) from huggingface.co/Xenova. *Automatic* uses Radeon and Arc cards by itself, Intel UHD / Iris only if you pick *AMD / Intel graphics card*. If the card doesn't work, QuickTalk says so and uses the processor. It doesn't have the short window, split mode or game mode of the NVIDIA engine yet (its memory is freed when you leave the voice channel), so if a game stutters, pick *Processor only*.
-- **Quality**: Automatic uses *Accurate* on an NVIDIA GPU and *Light* on the CPU. *Maximum* understands German best and costs about 2x the work of Accurate.
-- **Words to recognise** (Advanced): your friends' names, maps, game slang. Recognised much more often.
+- **Clean sound.** Discord's 48 kHz audio is brought down to Whisper's 16 kHz with a proper filter, so the hiss of "s", "sch" and "f" can't fold back into the voice as noise.
+- **Graphics card only.** *Automatic* (Basics > Runs on) keeps all the work on the graphics card, also while you play: sharing it with the processor and RAM made games stutter. The model stays loaded during breaks, so nothing moves between GPU and RAM.
+- **Split mode** (only if you pick it). The graphics card only "listens" and 2 processor cores "write" the words. Lightest on the GPU, heavier on the processor.
+- **Runs on** (Basics): *Automatic* picks what your PC has: an NVIDIA card, an AMD Radeon or Intel Arc card, or the processor. *Processor only* never touches the GPU.
+- **AMD and Intel graphics cards (experimental).** QuickTalk.exe runs Whisper on them through DirectML (Microsoft's DirectX 12 compute, Windows 10 1903 or newer). The model is downloaded once (Accurate: about 1.5 GB, Light: about 500 MB) from huggingface.co/Xenova. *Automatic* uses Radeon and Arc cards by itself, Intel UHD / Iris only if you pick *AMD / Intel graphics card*. If the card doesn't work, QuickTalk says so and uses the processor. It doesn't have the short window, split mode or game mode of the NVIDIA engine yet (its memory is freed when you leave the voice channel), so if a game stutters, pick *Processor only*.
+- **Quality**: Automatic uses *Accurate* (the medium model) on a graphics card, everywhere including games, and *Light* (small) on the processor. *Light* is still there if you want it, but it gets noticeably more wrong. *Maximum* understands German best and costs about 2x the work of Accurate.
+- **Words to recognise** (Advanced): maps, game slang, nicknames. The names of the people in your voice channel are added by themselves.
 - No runaway loops: every sentence has a length cap, so a rare "100% 100% 100%..." can't keep the GPU busy.
 
 ## Updating

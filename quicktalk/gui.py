@@ -33,10 +33,10 @@ PORTAL = "https://discord.com/developers/applications"
 REDIRECT = "http://localhost"
 
 QUALITY = {
-    "auto": "Automatic (Accurate with an NVIDIA card, Light without)",
+    "auto": "Automatic (Accurate on a graphics card, Light on the processor)",
     "fast": "Fastest (weak PCs, least accurate)",
-    "balanced": "Light (about 3x less GPU work than Accurate)",
-    "accurate": "Accurate (recommended with an NVIDIA card)",
+    "balanced": "Light (small model: less work, noticeably less accurate)",
+    "accurate": "Accurate (medium model, recommended)",
     "max": "Maximum (best German, about 2x the GPU work of Accurate)",
 }
 ENGINES = {
@@ -52,7 +52,7 @@ HOTKEYS = [("toggle", "Show / hide subtitles"), ("pause", "Pause / resume transl
            ("text_bigger", "Subtitles bigger"), ("text_smaller", "Subtitles smaller"),
            ("names_bigger", "Names bigger"), ("names_smaller", "Names smaller"), ("quit", "Quit QuickTalk")]
 PROCESSING = {
-    "auto": "Automatic: best for this PC (recommended)",
+    "auto": "Automatic: graphics card only (recommended)",
     "gpu": "NVIDIA graphics card only (fastest)",
     "split": "Split: NVIDIA card listens, processor writes (lightest on the GPU)",
     "dml": "AMD / Intel graphics card (experimental)",
@@ -1158,7 +1158,7 @@ class App:
         self.var_lowprio = tk.BooleanVar()
         ttk.Checkbutton(p, text="Let my game go first (QuickTalk runs at lower priority)", variable=self.var_lowprio).pack(anchor="w")
         self.var_gamemode = tk.BooleanVar()
-        ttk.Checkbutton(p, text="Game mode: lighter speech model while a game is in front, the accurate one on the desktop",
+        ttk.Checkbutton(p, text="Game mode: use 'Quality while gaming' while a game is in front (Accurate = no change)",
                         variable=self.var_gamemode).pack(anchor="w")
         self.cb_gamequality = self._row(p, "Quality while gaming", lambda f: ttk.Combobox(
             f, values=[QUALITY[k] for k in ("fast", "balanced", "accurate", "max")], state="readonly"))
@@ -1289,7 +1289,7 @@ class App:
         self.var_lowprio.set(c.app.low_priority)
         g = c.gaming
         self.var_gamemode.set(g.auto_game_mode)
-        self.cb_gamequality.set(QUALITY.get(g.game_quality, QUALITY["balanced"]))
+        self.cb_gamequality.set(QUALITY.get(g.game_quality, QUALITY["accurate"]))
         _set_entry(self.ent_games, ", ".join(g.game_processes))
         self.var_park.set(g.park_when_idle)
         tb = c.talkback
@@ -1346,7 +1346,7 @@ class App:
         d["app"]["check_updates"] = self.var_updates.get()
         d["gaming"].update(
             auto_game_mode=self.var_gamemode.get(), park_when_idle=self.var_park.get(),
-            game_quality=next((k for k, v in QUALITY.items() if v == self.cb_gamequality.get() and k != "auto"), "balanced"),
+            game_quality=next((k for k, v in QUALITY.items() if v == self.cb_gamequality.get() and k != "auto"), "accurate"),
             game_processes=[x.strip() for x in self.ent_games.get().split(",") if x.strip()][:30],
         )
         d["fixes"] = parse_fixes(self.txt_fixes.get("1.0", "end"))

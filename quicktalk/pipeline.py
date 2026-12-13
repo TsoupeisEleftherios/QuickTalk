@@ -17,9 +17,12 @@ import collections
 import itertools
 import logging
 import queue
+import re
 import threading
 import time
 from collections import defaultdict
+
+import numpy as np
 
 from .config import resolved_engine
 
@@ -28,6 +31,9 @@ log = logging.getLogger(__name__)
 PRIO_FINAL, PRIO_PARTIAL = 0, 1
 LINE_MAX_CHARS = 150     # a growing line starts fresh after this many characters
 LINE_OPEN_S = 8.0        # a piece joins the speaker's line only if the line is this fresh
+LINE_AUDIO_MAX_S = 14.0  # a growing line is heard again as a whole up to this long
+JOIN_GAP_S = 1.2         # the same person goes on within this pause: same sentence, same line
+RATE = 16000
 SILENT_RMS = 0.003       # quieter than this (about -50 dB): nobody is really talking
 
 
@@ -206,6 +212,66 @@ class Pipeline:
         return {"delay": sum(d) / len(d) if d else None, "work": sum(w) / len(w) if w else None,
                 "lines": len(d), "skipped": self.stats["skipped"]}
 
+    def _hotwords(self) -> str | None:
+        """Your vocabulary plus the names of the people in your voice channel: Whisper then
+        writes "Lena" instead of "Lena's" or "Lina", and keeps names out of the translation."""
+        words = [self.hotwords] if self.hotwords else []
+        known = {w.strip().lower() for w in re.split(r"[,;\n]", self.hotwords or "")}
+        names = []
+        for uid in list(self.names)[:25]:
+            for n in self.speaker_names([uid]):
+                if n and 2 <= len(n) <= 24 and re.search(r"[^\W\d_]", n) and n not in names and n.lower() not in known:
+                    names.append(n)
+        if names:
+            words.append(", ".join(names[:12]))
+        return ", ".join(words) or None
+
+    def _hear(self, audio, lang: str, fast: bool, prompt: str | None):
+        """(text in the target language, their own words or None), or None = nothing said."""
+        hot = self._hotwords()
+        original = None
+        if lang == self.target:
+            text = self.stt.transcribe(audio, lang, "transcribe", hot, fast, prompt)
+        elif self.engine == "whisper":
+            if not fast and self.cfg.languages.show_original:
+                original = self.stt.transcribe(audio, lang, "transcribe", hot, fast)
+                if not original:
+                    return None
+            text = self.stt.transcribe(audio, lang, "translate", hot, fast, prompt)
+        else:
+            original = self.stt.transcribe(audio, lang, "transcribe", hot, fast)
+            text = self._translate_text(original, lang) if original else ""
+        if text and self.fixes:
+            text = apply_fixes(text, self.fixes)
+        return text, original
+
+    def _joined_audio(self, line: dict, utt, audio):
+        """The line's audio plus this piece, as one clip to hear again, or None if too long."""
+        gap = 0.0
+        start, end = getattr(utt, "start", None), line.get("end")
+        if not getattr(utt, "continued", False) and start is not None and end is not None:
+            gap = start - end
+        if gap < 0:  # the new piece starts with a bit we already have (pre-roll): don't hear it twice
+            audio = audio[int(min(-gap, audio.size / RATE) * RATE):]
+        pad = np.zeros(int(min(max(gap, 0.0), 0.3) * RATE), dtype=np.float32)  # keep a short real pause
+        total = (line["audio"].size + pad.size + audio.size) / RATE
+        if total > LINE_AUDIO_MAX_S:
+            return None
+        return np.concatenate([line["audio"], pad, audio.astype(np.float32, copy=False)])
+
+    def _line_for(self, line_key, utt, lang: str):
+        """The speaker's line this piece belongs to: a cut from the same talk, or the same person
+        going on after a short pause in the same language."""
+        line = self._lines.get(line_key)
+        if not line or time.monotonic() - line["t"] > LINE_OPEN_S or line.get("lang") != lang:
+            return None
+        if getattr(utt, "continued", False):
+            return line
+        start, end = getattr(utt, "start", None), line.get("end")
+        if start is not None and end is not None and -0.6 <= start - end <= JOIN_GAP_S:
+            return line
+        return None
+
     def _process(self, utt, audio, final: bool) -> None:
         t_start = time.monotonic()
         line_key = tuple(utt.speakers) or ("_room",)
@@ -216,10 +282,6 @@ class Pipeline:
             if not getattr(utt, "cut", False):
                 self._lines.pop(line_key, None)
             return
-        line = self._lines.get(line_key) if (final and getattr(utt, "continued", False)) else None
-        if line and time.monotonic() - line["t"] > LINE_OPEN_S:
-            line = None
-        prompt = line["text"][-200:] if line else None
         names = self.speaker_names(utt.speakers)
         key = utt.speakers[0] if utt.speakers else "_room"
         profile_lang = self.profiles.language(key) if (self.profiles is not None and utt.speakers) else None
@@ -228,45 +290,50 @@ class Pipeline:
         if lang is None:
             lang = self.langs.allowed[0] if self.langs.allowed else self.stt.detect(audio)[0]
         fast = not final
-        original = None
+        audio = np.asarray(audio, dtype=np.float32)
 
-        if lang == self.target:
-            text = self.stt.transcribe(audio, lang, "transcribe", self.hotwords, fast, prompt)
-        elif self.engine == "whisper":
-            if final and self.cfg.languages.show_original:
-                original = self.stt.transcribe(audio, lang, "transcribe", self.hotwords, fast)
-                if not original:
-                    if final:
-                        self.emit({"type": "drop", "id": utt.id})  # remove its preview too
-                    return
-            text = self.stt.transcribe(audio, lang, "translate", self.hotwords, fast, prompt)
-        else:
-            original = self.stt.transcribe(audio, lang, "transcribe", self.hotwords, fast)
-            text = self._translate_text(original, lang) if original else ""
-
-        if text and self.fixes:
-            text = apply_fixes(text, self.fixes)
-        if not text:
+        line = self._line_for(line_key, utt, lang) if final else None
+        line_id, line_audio, heard, prompt, overflow = utt.id, audio, None, None, False
+        if line is not None:
+            full = self._joined_audio(line, utt, audio)
+            overflow = full is None
+            if full is not None:
+                # Hear the whole sentence again, not just the new piece: a piece alone loses the
+                # context (German puts the verb at the very end), the whole sentence translates right.
+                heard = self._hear(full, lang, fast, line.get("prompt"))
+                if heard is not None and heard[0]:
+                    line_id, line_audio, prompt = line["id"], full, line.get("prompt")
+                else:
+                    heard = None
+            if heard is None:
+                prompt = line["text"][-200:]  # too long to hear again: a new line, with what came before as context
+        if heard is None:
+            heard = self._hear(audio, lang, fast, prompt)
+            if heard is not None and heard[0] and line is not None and not overflow and line_id == utt.id \
+                    and len(line["text"]) + len(heard[0]) < LINE_MAX_CHARS and getattr(utt, "continued", False):
+                # couldn't hear it again as a whole: add the piece to the line, like before
+                text, original = heard
+                line_id = line["id"]
+                heard = (f"{line['text']} {text}",
+                         f"{line['original']} {original}" if original and line.get("original") else original)
+                line_audio = audio
+        if heard is None or not heard[0]:
             if final:
-                self.emit({"type": "drop", "id": utt.id})
-                if not getattr(utt, "cut", False):
+                self.emit({"type": "drop", "id": utt.id})  # remove its preview too
+                if not getattr(utt, "cut", False) and line is None:
                     self._lines.pop(line_key, None)
             return
-        line_id = utt.id
+        text, original = heard
         if final:
-            # Long talk comes in pieces cut at pauses: they grow the speaker's current line
-            # instead of each starting a new one, so it reads like one subtitle.
-            if line and len(line["text"]) + len(text) < LINE_MAX_CHARS:
-                line_id, text = line["id"], f"{line['text']} {text}"
-                if original and line.get("original"):
-                    original = f"{line['original']} {original}"
-            if getattr(utt, "cut", False):
-                self._lines[line_key] = {"id": line_id, "text": text, "original": original, "t": time.monotonic()}
-            else:
-                self._lines.pop(line_key, None)
-            self.stats["work"].append(time.monotonic() - t_start)
+            now = time.monotonic()
+            self._lines[line_key] = {"id": line_id, "text": text, "original": original, "t": now,
+                                     "end": getattr(utt, "end", None), "audio": line_audio, "lang": lang,
+                                     "prompt": prompt}
+            for k in [k for k, v in self._lines.items() if now - v["t"] > LINE_OPEN_S * 2]:
+                del self._lines[k]  # people who stopped talking a while ago
+            self.stats["work"].append(now - t_start)
             if utt.end is not None:
-                self.stats["delays"].append(max(0.0, time.monotonic() - utt.end))
+                self.stats["delays"].append(max(0.0, now - utt.end))
         self.emit({
             "type": "final" if final else "partial",
             "id": line_id,

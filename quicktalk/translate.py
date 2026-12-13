@@ -21,6 +21,21 @@ from pathlib import Path
 log = logging.getLogger(__name__)
 
 ARGOS_INDEX = "https://raw.githubusercontent.com/argosopentech/argospm-index/main/index.json"
+# The model server (argos-net.com) sits behind Cloudflare, which answers Python's default
+# "Python-urllib/3.x" with 403 Forbidden. Model downloads introduce themselves the way
+# Argos Translate's own app does, everything else as QuickTalk.
+ARGOS_USER_AGENT = "ArgosTranslate"
+USER_AGENT = "QuickTalk (+https://github.com/TsoupeisEleftherios/QuickTalk)"
+MAX_MODEL_BYTES = 400 * 1024 * 1024
+
+
+class DownloadError(RuntimeError):
+    """A translation model couldn't be downloaded. The message says what to do."""
+
+
+def model_file_name(pkg: dict) -> str:
+    url = (pkg.get("links") or [""])[0]
+    return url.rsplit("/", 1)[-1] or f"translate-{pkg['from_code']}_{pkg['to_code']}.argosmodel"
 
 LANG_NAMES = {
     "en": "English", "de": "German", "el": "Greek", "fr": "French", "es": "Spanish",
@@ -110,9 +125,12 @@ class LocalTranslator(Translator):
                 text = self._get(a, b).translate(text)
         return text
 
-    # -- download (only during setup)
+    # -- download (one time per language pair)
     def install(self, src: str, tgt: str) -> None:
-        index = json.loads(_http_get(ARGOS_INDEX))
+        try:
+            index = json.loads(_http_get(ARGOS_INDEX))
+        except Exception as exc:
+            raise DownloadError(f"couldn't reach the list of translation models ({_why(exc)})") from exc
         available = {(p["from_code"], p["to_code"]): p for p in index if p.get("type", "translate") == "translate"}
         if (src, tgt) in available:
             needed = [(src, tgt)]
@@ -124,16 +142,34 @@ class LocalTranslator(Translator):
             if self.has_pair(a, b):
                 print(f"  translation model {a}->{b} already installed")
                 continue
-            self._download(available[(a, b)], self._dir(a, b))
+            self._download(available[(a, b)], self._dir(a, b), self.root)
 
     @staticmethod
-    def _download(pkg: dict, dest: Path) -> None:
-        url = pkg["links"][0]
-        print(f"  downloading translation model {pkg['from_code']}->{pkg['to_code']} ...")
+    def _download(pkg: dict, dest: Path, folder: Path | None = None) -> None:
+        """From a file you put in models/mt yourself, else from each mirror in turn."""
+        name = model_file_name(pkg)
+        local = (folder / name) if folder else None
         with tempfile.TemporaryDirectory() as tmp:
             archive = Path(tmp) / "pkg.zip"
-            with urllib.request.urlopen(url, timeout=120) as resp, open(archive, "wb") as fh:
-                shutil.copyfileobj(resp, fh)
+            if local is not None and local.is_file():
+                shutil.copyfile(local, archive)  # downloaded by hand in the browser
+            else:
+                print(f"  downloading translation model {pkg['from_code']}->{pkg['to_code']} ...")
+                errors = []
+                for url in pkg.get("links") or []:
+                    if not url.startswith("https://"):
+                        continue
+                    try:
+                        _fetch_to(url, archive)
+                        break
+                    except Exception as exc:
+                        errors.append(f"{url.split('/')[2]}: {_why(exc)}")
+                else:
+                    links = ", ".join(pkg.get("links") or []) or "?"
+                    raise DownloadError(
+                        f"couldn't download the {pkg['from_code']}->{pkg['to_code']} translation model "
+                        f"({'; '.join(errors) or 'no link'}). Try again later, or download {links} in your "
+                        f"browser and put the file into {folder or 'models/mt'}")
             with zipfile.ZipFile(archive) as zf:
                 root = Path(tmp) / "x"
                 base = root.resolve()
@@ -153,16 +189,59 @@ class LocalTranslator(Translator):
 
 # --------------------------------------------------------------------- remote
 
+def _request(url: str, data: bytes | None = None, method: str | None = None, headers: dict | None = None,
+             agent: str = USER_AGENT):
+    req = urllib.request.Request(url, data=data, method=method)
+    req.add_header("User-Agent", agent)
+    for k, v in (headers or {}).items():
+        req.add_header(k, v)
+    return req
+
+
+def _why(exc: Exception) -> str:
+    code = getattr(exc, "code", None)
+    if code == 403:
+        return "the server refused the download (HTTP 403)"
+    if code:
+        return f"HTTP {code}"
+    reason = getattr(exc, "reason", None)
+    return str(reason or exc)[:120]
+
+
 def _http_get(url: str) -> bytes:
-    with urllib.request.urlopen(url, timeout=60) as resp:
-        return resp.read()
+    with urllib.request.urlopen(_request(url, agent=ARGOS_USER_AGENT), timeout=60) as resp:
+        return resp.read(20 * 1024 * 1024)
+
+
+def _fetch_to(url: str, path: Path) -> None:
+    """Download with retries (a refused or dropped connection is often fine a second later)."""
+    import time
+
+    last = None
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(_request(url, agent=ARGOS_USER_AGENT), timeout=120) as resp, open(path, "wb") as fh:
+                done = 0
+                while chunk := resp.read(1 << 20):
+                    done += len(chunk)
+                    if done > MAX_MODEL_BYTES:
+                        raise DownloadError("model file is unexpectedly large")
+                    fh.write(chunk)
+            if not zipfile.is_zipfile(path):
+                raise DownloadError("what came back isn't a model file (a block page?)")
+            return
+        except DownloadError:
+            raise
+        except Exception as exc:
+            last = exc
+            if getattr(exc, "code", 0) in (404, 410):
+                break
+            time.sleep(1.5 * (attempt + 1))
+    raise last
 
 
 def _http_post_json(url: str, payload: dict, headers: dict | None = None, timeout: float = 30) -> dict:
-    req = urllib.request.Request(url, data=json.dumps(payload).encode(), method="POST")
-    req.add_header("Content-Type", "application/json")
-    for k, v in (headers or {}).items():
-        req.add_header(k, v)
+    req = _request(url, json.dumps(payload).encode(), "POST", {"Content-Type": "application/json", **(headers or {})})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return json.loads(resp.read())
 

@@ -1,4 +1,5 @@
 import json
+import zipfile
 import sys
 import queue
 import threading
@@ -367,7 +368,8 @@ def test_whisper_path_into_english_with_names():
     cfg = cfg_with(languages={"vocabulary": "Jonas, Spike"})
     ev, = run_pipeline(cfg, stt, None, [Utt()])
     assert ev["type"] == "final" and ev["speakers"] == ["Jonas"] and ev["text"] == "Where are you?"
-    assert stt.calls == [("de", "translate", "Jonas, Spike", False)] and stt.detections == 0
+    # your vocabulary, plus the names in the channel it didn't have yet (Lena), as hints
+    assert stt.calls == [("de", "translate", "Jonas, Spike, Lena", False)] and stt.detections == 0
 
 
 def test_show_original_adds_german_line():
@@ -1391,12 +1393,32 @@ def test_zip_with_path_traversal_is_refused(tmp_path, monkeypatch):
 
 
 def test_downsampler_keeps_every_sample():
+    from quicktalk.audio_util import StreamResampler
     from quicktalk.sources import Downsampler
 
+    sig = np.random.default_rng(3).standard_normal(48000).astype(np.float32)
     d = Downsampler(48000)
-    sig = np.arange(48000, dtype=np.float32)
     out = np.concatenate([d(sig[i:i + 1001]) for i in range(0, sig.size, 1001)])   # odd chunk sizes
-    assert out.size == 16000 and np.allclose(out, sig.reshape(-1, 3).mean(axis=1))
+    assert out.size == 16000 and np.allclose(out, StreamResampler(48000, 16000)(sig), atol=1e-5)  # no clicks at joins
+
+
+@pytest.mark.parametrize("rate", [48000, 44100])
+def test_downsampling_keeps_speech_and_drops_hiss(rate):
+    """Speech up to 6 kHz passes untouched, the "s"/"f" hiss above 8.5 kHz can't fold back
+    into the speech band (the old 3-sample average let a 10 kHz tone through at -6 dB)."""
+    from quicktalk.sources import Downsampler
+
+    def level(f):
+        t = np.arange(rate) / rate
+        d = Downsampler(rate)
+        out = np.concatenate([d(np.sin(2 * np.pi * f * t[i:i + 480]).astype(np.float32)) for i in range(0, rate, 480)])
+        out = out[1000:-1000]
+        return 20 * np.log10(np.sqrt(np.mean(out ** 2)) / np.sqrt(0.5) + 1e-12)
+
+    for f in (300, 1000, 3000, 6000):
+        assert abs(level(f)) < 0.3
+    for f in (8500, 10000, 12000, 15000):
+        assert level(f) < -50
 
 
 # ---------------------------------------------------------------- reliability: one bad event must never stop the app
@@ -1568,19 +1590,67 @@ def test_previews_are_off_by_default_and_old_configs_move_over(tmp_path):
     assert load_config(p).accuracy.live_preview == "on"   # the user's own choice stays
 
 
-def test_pieces_of_long_talk_grow_one_line_with_context():
-    stt = FakeSTT()
+class _SentenceSTT(FakeSTT):
+    """Says how much audio it heard: 1 s -> 'Ich habe', 2 s -> 'Ich habe gestern', ..."""
+    WORDS = ["Ich habe", "gestern das Spiel", "gekauft"]
+    EN = ["I have", "I have yesterday the game", "I bought the game yesterday"]
+
+    def transcribe(self, audio, lang, task="transcribe", hotwords=None, fast=False, prompt=None):
+        self.calls.append((lang, task, round(audio.size / R, 2)))
+        self.prompts = getattr(self, "prompts", []) + [prompt]
+        n = min(3, max(1, int(round(audio.size / R))))
+        return self.EN[n - 1] if task == "translate" else " ".join(self.WORDS[:n])
+
+
+def test_pieces_of_long_talk_are_heard_again_as_one_sentence():
+    """German puts the verb at the end: each piece alone translates badly, so the line is
+    heard again as a whole every time it grows, and the subtitle is replaced, not appended."""
+    stt = _SentenceSTT()
     a, b, c = Utt(), Utt(), Utt()
     a.cut = True                      # talk goes on after this piece
     b.continued, b.cut = True, True
     c.continued = True                # last piece: they stopped
     out = run_pipeline(cfg_with(), stt, None, [a, b, c])
     assert [e["id"] for e in out] == [a.id, a.id, a.id]          # one line on screen, growing
-    assert out[-1]["text"] == "Where are you? Where are you? Where are you?"
-    assert stt.prompts == [None, "Where are you?", "Where are you? Where are you?"]  # context for the next piece
+    assert [x[2] for x in stt.calls] == [1.0, 2.0, 3.0]          # the whole sentence each time
+    assert out[-1]["text"] == "I bought the game yesterday"     # translated as one sentence
     d = Utt()                                                    # new sentence later: new line
     out2 = run_pipeline(cfg_with(), stt, None, [d])
     assert out2[0]["id"] == d.id
+
+
+def test_same_person_after_a_short_pause_continues_the_sentence():
+    stt = _SentenceSTT()
+    a, b = Utt(), Utt()
+    a.start, a.end = 10.0, 11.0
+    b.start, b.end = 11.5, 12.5               # 0.5 s breath: same sentence
+    out = run_pipeline(cfg_with(), stt, None, [a, b])
+    assert out[1]["id"] == a.id and stt.calls[-1][2] == 2.3      # 1 s + 0.3 s pause kept + 1 s
+    c = Utt()
+    c.start, c.end = 20.0, 21.0               # much later: a new line
+    p_out = []
+    p = Pipeline(cfg_with(), stt, None, p_out.append)
+    p.set_names({"2": "Jonas"})
+    for u in (a, b, c):
+        p._process(u, u.audio, final=True)
+    assert p_out[-1]["id"] == c.id
+    other = Utt(speakers=("3",))              # someone else: never mixed into Jonas' line
+    other.start, other.end = 21.2, 22.0
+    p._process(other, other.audio, final=True)
+    assert p_out[-1]["id"] == other.id
+
+
+def test_overlong_line_starts_fresh_with_context():
+    stt = _SentenceSTT()
+    pieces = []
+    for i in range(16):                       # 16 s of talk in 1 s pieces
+        u = Utt()
+        u.continued, u.cut = i > 0, i < 15
+        pieces.append(u)
+    out = run_pipeline(cfg_with(), stt, None, pieces)
+    assert max(x[2] for x in stt.calls) <= 14.0                  # never more than 14 s heard at once
+    assert len({e["id"] for e in out}) == 2                      # so the talk became two lines
+    assert any(p for p in stt.prompts)                           # the second one knew what came before
 
 
 def test_silent_piece_costs_no_gpu_work():
@@ -2119,7 +2189,9 @@ def test_word_fixes_and_gaming_apply_without_restarting(tmp_path):
     eng.pipeline = Pipeline(cfg_with(), FakeSTT(), None, out.append)
     eng.stt, eng.normal_model, eng.normal_proc = _fake_transcriber(), "medium", "gpu"
     eng.apply_live(cfg_with(fixes={"Where": "Wo"}, gaming={"game_quality": "fast"}))
-    assert eng.pipeline.fixes == {"Where": "Wo"} and eng.game_model == "base" and eng.game_proc == "split"
+    assert eng.pipeline.fixes == {"Where": "Wo"} and eng.game_model == "base" and eng.game_proc == "gpu"  # GPU only
+    eng.apply_live(cfg_with(accuracy={"processing": "split"}, gaming={"game_quality": "accurate"}))
+    assert eng.game_model == "medium" and eng.game_proc == "split"      # split only when you pick it
     from quicktalk.runner import LIVE
 
     assert {"fixes", "gaming", "overlay"} <= LIVE and "languages" not in LIVE
@@ -2664,7 +2736,7 @@ def test_engine_picks_amd_intel_card(tmp_path, monkeypatch, proc, card, works, w
             time.sleep(0.02)
         assert eng.stt.processing == want
         if want == "dml":
-            assert made["dml"] == "small" and "transcriber" not in made
+            assert made["dml"] == "medium" and "transcriber" not in made
         else:
             assert made["transcriber"][1] == "cpu" or proc == "auto"
         texts = []
@@ -2754,3 +2826,198 @@ def test_support_link_only_opens_the_sponsors_page(monkeypatch):
     assert opened == [SPONSOR_URL] and SPONSOR_URL == "https://github.com/sponsors/TsoupeisEleftherios"
     funding = (Path(__file__).resolve().parent.parent / ".github" / "FUNDING.yml").read_text()
     assert "github: TsoupeisEleftherios" in funding
+
+
+def test_model_downloads_say_who_they_are_and_try_every_mirror(tmp_path, monkeypatch):
+    """argos-net.com is behind Cloudflare, which refuses Python's default User-Agent (403)."""
+    import io
+    import urllib.error
+
+    from quicktalk import translate
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("translate-en_de-1_3/metadata.json", "{}")
+        z.writestr("translate-en_de-1_3/model/model.bin", b"x")
+    good = buf.getvalue()
+    seen = []
+
+    class Resp(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            pass
+
+    def fake_urlopen(req, timeout=0):
+        seen.append((req.full_url, req.get_header("User-agent")))
+        if "first" in req.full_url:
+            raise urllib.error.HTTPError(req.full_url, 403, "Forbidden", {}, None)
+        return Resp(good)
+
+    monkeypatch.setattr(translate.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    pkg = {"from_code": "en", "to_code": "de",
+           "links": ["https://first.example/translate-en_de-1_3.argosmodel", "https://second.example/x.argosmodel"]}
+    dest = tmp_path / "mt" / "en_de"
+    translate.LocalTranslator._download(pkg, dest, tmp_path / "mt")
+    assert (dest / "model" / "model.bin").exists()
+    assert all(ua == "ArgosTranslate" for _, ua in seen)          # like Argos' own app, never "Python-urllib"
+    assert [u.split("/")[2] for u, _ in seen] == ["first.example"] * 3 + ["second.example"]   # retried, then the mirror
+
+
+def test_model_download_failure_explains_what_to_do_and_a_hand_downloaded_file_works(tmp_path, monkeypatch):
+    import urllib.error
+
+    from quicktalk import translate
+
+    def refuse(req, timeout=0):
+        raise urllib.error.HTTPError(req.full_url, 403, "Forbidden", {}, None)
+
+    monkeypatch.setattr(translate.urllib.request, "urlopen", refuse)
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    pkg = {"from_code": "en", "to_code": "de", "links": ["https://argos-net.com/v1/translate-en_de-1_3.argosmodel"]}
+    folder = tmp_path / "mt"
+    with pytest.raises(translate.DownloadError) as err:
+        translate.LocalTranslator._download(pkg, folder / "en_de", folder)
+    msg = str(err.value)
+    assert "403" in msg and "translate-en_de-1_3.argosmodel" in msg and str(folder) in msg
+    # downloaded in the browser and put into models/mt: used without the internet
+    folder.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(folder / "translate-en_de-1_3.argosmodel", "w") as z:
+        z.writestr("translate-en_de-1_3/metadata.json", "{}")
+        z.writestr("translate-en_de-1_3/model/model.bin", b"x")
+    translate.LocalTranslator._download(pkg, folder / "en_de", folder)
+    assert (folder / "en_de" / "metadata.json").exists()
+
+
+def test_talkback_prefetches_its_model_once(tmp_path, monkeypatch):
+    from quicktalk import talkback
+
+    monkeypatch.setattr(talkback, "FLAG", tmp_path / "talkback_muted")
+    calls = []
+
+    class Offline:
+        installed = False
+
+        def route(self, src, tgt):
+            if not self.installed:
+                raise RuntimeError("missing")
+            return [(src, tgt)]
+
+        def install(self, src, tgt):
+            calls.append((src, tgt))
+            self.installed = True
+
+        def translate(self, text, src, tgt):
+            return "Ich heiße Lefteris"
+
+    eng, out = _talk_engine(_FakeWatcher())
+    tr = Offline()
+    monkeypatch.setattr(talkback.TalkBack, "_get_translator", lambda self: tr)
+    tb = talkback.TalkBack(eng, recorder_factory=_FakeMic)
+    for _ in range(200):
+        if calls and any("ready" in e.get("text", "") for e in out):
+            break
+        time.sleep(0.01)
+    assert calls == [("en", "de")]
+    tb._ensure_pair(tr, "en", "de")     # the hotkey later: already there, no second download
+    assert calls == [("en", "de")]
+
+
+def test_graphics_card_keeps_the_model_during_short_breaks():
+    """GPU only: a quiet moment or a pause no longer moves the model to RAM and back
+    (that made the PC stutter when someone talked again). Leaving the call still frees it."""
+    import types
+
+    import quicktalk.app as appmod
+
+    eng = appmod.Engine(cfg_with(gaming={"auto_game_mode": False, "idle_minutes": 1}), queue.Queue())
+    eng.stt = _fake_transcriber()
+    eng.normal_model = eng.game_model = "medium"
+    eng.normal_proc = eng.game_proc = "gpu"
+    eng.watcher = types.SimpleNamespace(connected=types.SimpleNamespace(is_set=lambda: True), channel_id="1")
+    now = time.monotonic()
+    eng._last_speech = now - 3600              # nobody talked for an hour, still in the call
+    eng.paused, eng._paused_at = True, now - 600
+    eng._gaming_tick(now)
+    time.sleep(0.2)
+    assert not eng.stt.parked and eng.stt.model.model.calls == []
+
+
+def test_update_moves_gaming_to_the_medium_model(tmp_path):
+    from quicktalk.config import migrate_config
+
+    assert DEFAULTS["gaming"]["game_quality"] == "accurate"
+    p = tmp_path / "config.toml"
+    p.write_text('[gaming]\ngame_quality = "balanced"\n\n[app]\nconfig_version = 5\n', encoding="utf-8")
+    migrate_config(p)
+    assert load_config(p).gaming.game_quality == "accurate"
+    p.write_text('[gaming]\ngame_quality = "fast"\n\n[app]\nconfig_version = 5\n', encoding="utf-8")
+    migrate_config(p)
+    assert load_config(p).gaming.game_quality == "fast"     # your own choice stays
+
+
+def test_engine_gpu_only_by_default_also_while_gaming(monkeypatch):
+    import quicktalk.app as appmod
+    import quicktalk.stt as sttmod
+
+    class T(FakeSTT):
+        device, model_name, processing, parked = "cuda", "medium", "gpu", False
+
+        def __init__(self, *a, **k):
+            super().__init__()
+
+    monkeypatch.setattr(sttmod, "Transcriber", T)
+    monkeypatch.setattr(sttmod, "has_cuda", lambda: True)
+    monkeypatch.setattr(appmod, "open_source", lambda cfg, ring: (types_ns(kind="discord", description="x",
+                                                                            alive=lambda: True, stop=lambda: None), None))
+    eng = appmod.Engine(cfg_with(), queue.Queue())
+    eng.start()
+    try:
+        for _ in range(100):
+            if eng.stt is not None:
+                break
+            time.sleep(0.02)
+        assert (eng.normal_model, eng.normal_proc) == ("medium", "gpu")
+        assert (eng.game_model, eng.game_proc) == ("medium", "gpu")       # nothing changes when a game starts
+    finally:
+        eng.stop()
+
+
+def types_ns(**k):
+    import types
+
+    return types.SimpleNamespace(**k)
+
+
+def test_settings_say_what_is_being_heard():
+    import types
+
+    from quicktalk.runner import Runner
+
+    r = Runner.__new__(Runner)
+    pipe = types.SimpleNamespace(summary=lambda: {"lines": 0, "skipped": 0})
+    stt = types.SimpleNamespace(model_name="medium", processing="gpu", device="cuda", stats={}, parked=False)
+    r.engine = types.SimpleNamespace(stt=stt, pipeline=pipe, source=types.SimpleNamespace(kind="discord"), game=None)
+    assert "only Discord" in r.speed_text()
+    r.engine.source = types.SimpleNamespace(kind="system")
+    assert "game sounds included" in r.speed_text()
+
+
+def test_more_beams_on_the_graphics_card():
+    import types
+
+    t = _fake_transcriber()
+    got = {}
+
+    class Model:
+        def transcribe(self, audio, **k):
+            got.update(k)
+            return iter([types.SimpleNamespace(text="Hallo", no_speech_prob=0.0, avg_logprob=-0.2, compression_ratio=1.0)]), None
+
+    t.model = Model()
+    t._run(np.ones(16000, np.float32), "de", "translate", None, False, None, 1.0)
+    assert got["beam_size"] == 4
+    t._run(np.ones(16000, np.float32), "de", "translate", None, True, None, 1.0)
+    assert got["beam_size"] == 1                 # previews stay quick

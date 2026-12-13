@@ -167,7 +167,10 @@ class TalkBack:
         self._finish = threading.Event()
         self._translator = None
         self._was_muted = False
+        self._install_lock = threading.Lock()
         threading.Thread(target=self._recover, name="talkback-recover", daemon=True).start()
+        # get the translation model now, not at the first press in the middle of a game
+        threading.Thread(target=self._prefetch, name="talkback-prefetch", daemon=True).start()
 
     # ------------------------------------------------------------ hotkey
     def trigger(self) -> None:
@@ -188,7 +191,9 @@ class TalkBack:
             self._run()
         except Exception as exc:
             log.exception("talk-back failed")
-            self._say(f"Talk-back didn't work: {exc}", 6)
+            from .translate import DownloadError
+
+            self._say(f"Talk-back didn't work: {exc}", 14 if isinstance(exc, DownloadError) else 6)
         finally:
             self.busy = False
 
@@ -327,25 +332,50 @@ class TalkBack:
         picker = getattr(getattr(self.engine, "pipeline", None), "langs", None)
         return getattr(picker, "last", None) or "en"
 
-    def _translate(self, text: str, src: str, tgt: str, audio: np.ndarray) -> str:
-        if src == tgt:
-            return text
-        if tgt == "en":  # Whisper translates speech into English by itself
-            return self.engine.stt.transcribe(audio, src, "translate") or text
+    def _get_translator(self):
         if self._translator is None:
             from .translate import make_translator
 
             engine = self.engine.cfg.languages.engine
             self._translator = make_translator(engine if engine in ("deepl", "ollama") else "local", self.engine.cfg)
-        tr = self._translator
-        if hasattr(tr, "route"):  # offline models: download the pair once if it's missing
+        return self._translator
+
+    def _ensure_pair(self, tr, src: str, tgt: str, quiet: bool = False) -> None:
+        """Offline models: download the pair once if it's missing (one download at a time)."""
+        if not hasattr(tr, "route"):
+            return
+        with self._install_lock:
             try:
                 tr.route(src, tgt)
+                return
             except RuntimeError:
-                if not self.engine.cfg.privacy.allow_model_downloads:
-                    raise RuntimeError(f"no offline {src}->{tgt} translation model (downloads are off)")
-                self._say(f"Talk-back: downloading the {src}->{tgt} translation model (one time)...", 30)
-                tr.install(src, tgt)
+                pass
+            if not self.engine.cfg.privacy.allow_model_downloads:
+                raise RuntimeError(f"no offline {src}->{tgt} translation model (downloads are off)")
+            self._say(f"Talk-back: downloading the {src}->{tgt} translation model (one time, about 100 MB)...",
+                      8 if quiet else 30)
+            tr.install(src, tgt)
+            if quiet:
+                self._say(f"Talk-back is ready ({src}->{tgt}).", 4)
+
+    def _prefetch(self) -> None:
+        try:
+            cfg = self.engine.cfg.talkback
+            src, tgt = cfg.my_language, self._target(cfg)
+            if src in ("", "auto") or tgt in ("en", src):
+                return  # into English Whisper translates by itself, nothing to download
+            self._ensure_pair(self._get_translator(), src, tgt, quiet=True)
+        except Exception as exc:
+            log.warning("talk-back model download failed: %s", exc)
+            self._say(f"Talk-back: {exc}", 14)
+
+    def _translate(self, text: str, src: str, tgt: str, audio: np.ndarray) -> str:
+        if src == tgt:
+            return text
+        if tgt == "en":  # Whisper translates speech into English by itself
+            return self.engine.stt.transcribe(audio, src, "translate") or text
+        tr = self._get_translator()
+        self._ensure_pair(tr, src, tgt)
         return tr.translate(text, src, tgt)
 
     def _say(self, text: str, seconds: float) -> None:

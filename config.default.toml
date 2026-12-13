@@ -10,7 +10,7 @@ vocabulary = ""                # names and game words, e.g. "Jonas, Valorant, Sp
 
 [accuracy]
 preset = "auto"                # auto, fast, balanced, accurate, max
-processing = "auto"            # auto (best for your PC), gpu, split (GPU listens, CPU writes), cpu, dml (AMD / Intel card, experimental)
+processing = "auto"            # auto (graphics card only, no processor sharing), gpu, split (GPU listens, CPU writes), cpu, dml (AMD / Intel card)
 short_window = true            # ~10 s of audio per sentence instead of 30 s: 3-4x less work, unsure ones redone
 live_preview = "off"           # grey text while they still talk: off = only finished sentences (fastest, least GPU), on
 cpu_threads = 4                # lower it if your game stutters
@@ -57,7 +57,7 @@ quit = "ctrl+alt+q"
 
 [gaming]
 auto_game_mode = true          # lighter speech model while a game is in front, accurate one on the desktop
-game_quality = "balanced"      # quality while gaming: balanced = Light, fast, accurate, max
+game_quality = "accurate"      # quality while gaming: accurate = medium model (same as desktop), balanced = small (lighter, less accurate)
 game_processes = []            # windowed games, e.g. ["League of Legends.exe"] (fullscreen ones are found anyway)
 park_when_idle = true          # free GPU memory when nobody talks / not in a voice channel / paused
 idle_minutes = 3
@@ -85,4 +85,4 @@ port = 8765
 low_priority = true            # Windows gives your game the CPU first
 remember_friends = true        # remembers friends' colors and settings in profiles/friends.json (this folder)
 check_updates = true           # once a day: is there a newer version on GitHub? (asks, never installs by itself)
-config_version = 5             # used by updates, leave as is
+config_version = 6             # used by updates, leave as is

@@ -101,7 +101,7 @@ class Engine:
             self.status("AMD / Intel graphics card support isn't in this copy (pip install onnxruntime-directml). "
                         "Using the processor.")
             return None
-        model = resolved_model(cfg, False)  # Balanced (small) unless you picked a quality
+        model = resolved_model(cfg, True)  # Accurate (medium) like on NVIDIA, unless you picked a quality
         self.status(f"Loading speech model '{model}' for {card} (DirectML, experimental)...")
         try:
             return dml.DmlTranscriber(model, os.path.join(cfg.paths.models, "onnx"),
@@ -140,8 +140,9 @@ class Engine:
             self.game_model = PRESET_MODELS.get(cfg.gaming.game_quality, model)
         else:
             self.game_model = model  # CPU: already the light model, nothing to switch
-        # while gaming: "auto" and "split" let the processor write, so the GPU stays free
-        self.game_proc = "split" if (self.stt.device == "cuda" and proc in ("auto", "split")) else self.normal_proc
+        # graphics card only, also while gaming: sharing the work with the processor made games lag.
+        # Split mode only when you pick it.
+        self.game_proc = "split" if (self.stt.device == "cuda" and proc == "split") else self.normal_proc
         engine = resolved_engine(cfg)
         translator = make_translator(engine, cfg)
         if engine == "local":
@@ -391,7 +392,7 @@ class Engine:
 
             self.game_model = PRESET_MODELS.get(cfg.gaming.game_quality, self.normal_model)
             proc = cfg.accuracy.get("processing", "auto")
-            self.game_proc = "split" if proc in ("auto", "split") else self.normal_proc
+            self.game_proc = "split" if proc == "split" else self.normal_proc
         self._switch_failed.clear()
 
     def _wake_quietly(self) -> None:
@@ -449,6 +450,9 @@ class Engine:
             reason, full = None, False
             if names_known and not in_call and now - self._left_call_at > 30:
                 reason, full = "not in a voice channel", True
+            elif stt.device == "cuda":
+                pass  # short breaks: the model stays on the graphics card, ready, using no GPU time.
+                # Moving it to RAM and back made the PC stutter when someone talked again.
             elif self.paused and self._paused_at and now - self._paused_at > 10:
                 reason = "paused"
             elif now - self._last_speech > float(g.idle_minutes) * 60:
